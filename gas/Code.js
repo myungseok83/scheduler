@@ -1,7 +1,12 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.11
+ * VERSION: V9.12
+ * - [출력] 2일 이상 시험의 진행결과 칸 체크 간소화(현장 컴플레인 반영)
+ *   · 시작일 칸 = 투입 체크(샘플입고·진행·미입고·지연) / 종료일 칸 = 완료 체크(완료·지연)
+ *   · 중간·주말 칸 = 회색 '▶' 자동(체크 불필요, 문제 있을 때만 '지연' 선택) — 1일 시험은 기존과 같음
+ *   · (A안) 종료일이 주말·휴일이면 다음 근무일부터 체크가 없어도 '완료'로 기록(그 시험에 '지연' 기록이 있으면 제외)
+ *     → 📥 현장 결과 가져오기에 '완료'로 잡혀 웹앱에도 반영 가능
  * - [버그수정] 🔒 원본 일정 '지연' 저장 실패 — V9.10에서 원본 시트 쓰기 쪽만 '검증지연'을 허용하고, 실제로 먼저 거치는
  *   웹앱 원본(스냅샷) 처리 경로(updateMasterProgressStatus 로컬 처리)는 여전히 막혀 있어 '지원하지 않는 상태 값'으로 실패하던 문제
  * - [기능추가] ⚠️ 🔒 원본 일정 진행상태에 '지연' 지원(웹앱 V9.70) — updateMasterProgressStatus가 '검증지연'도 받아
@@ -3030,6 +3035,12 @@ const FIELD_STYLE = {
   '미입고':   { bg: '#fee2e2', fg: '#b91c1c', icon: '⛔' },
   '지연':     { bg: '#ffedd5', fg: '#c2410c', icon: '⏳' }
 };
+// V9.12: 2일 이상 시험은 시작·끝 칸만 체크(중간·주말 칸은 '▶' 자동 · 문제 있을 때만 '지연')
+const FIELD_START_STATUSES = ['샘플입고', '진행', '미입고', '지연']; // 시작일 = 투입 체크
+const FIELD_END_STATUSES = ['완료', '지연'];                      // 종료일 = 완료 체크
+const FIELD_MID_MARK = '▶';
+const FIELD_MID_STATUSES = [FIELD_MID_MARK, '지연'];               // 중간·주말 = 자동
+const FIELD_MID_BG = '#f1f5f9', FIELD_MID_FONT = '#94a3b8';
 function fieldStatusRules(ranges) {
   return FIELD_STATUSES.map(function (v) {
     const st = FIELD_STYLE[v];
@@ -3081,6 +3092,15 @@ const EXPORT_DONE_COLOR = '#cbd5e1'; // 완료·미입고·지연(웹앱 bg-slat
 // V7.2: 웹앱에서 미입고·지연된 일정 → 흐리게
 const EXPORT_DELAY_STATUSES = { '미입고': 1, '검증지연': 1, '지연': 1 };
 const EXPORT_DELAY_COLOR = '#e2e8f0', EXPORT_DELAY_FONT = '#64748b';
+// V9.12: 주말·휴일 판단(출력 데이터의 휴일 전체 기준) / 다음 근무일
+function exportHolidaySetAll(data, tz) {
+  if (data._holAll) return data._holAll;
+  const set = {};
+  (data.holidays || []).forEach(function (h) { for (let d = new Date(h.start); d <= h.end; d.setDate(d.getDate() + 1)) set[Utilities.formatDate(d, tz, 'yyyy-MM-dd')] = 1; });
+  data._holAll = set; return set;
+}
+function isExportNonWork(d, data, tz) { const w = d.getDay(); return w === 0 || w === 6 || !!exportHolidaySetAll(data, tz)[Utilities.formatDate(d, tz, 'yyyy-MM-dd')]; }
+function nextExportWorkday(d, data, tz) { const x = new Date(d); do { x.setDate(x.getDate() + 1); } while (isExportNonWork(x, data, tz)); return ymdToDate(Utilities.formatDate(x, tz, 'yyyy-MM-dd')); }
 function exportAutoResult(o) { // V7.4: 진행결과 칸 자동 표시 값(드롭다운 값으로 맞춤)
   if (!isExportDelayed(o)) return '';
   return o.status === '미입고' ? '미입고' : '지연';
@@ -3358,6 +3378,7 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
   const seqRich = {}; // V9.7: 행 → {열: [시작, 끝]} 순번 글자 위치
   const unitBlocks = []; // V5.9: [시작행, 행수] — 장비번호 병합용
   const nameBlocks = []; // V5.9: [시작행, 행수] — 시험장비명 병합용
+  const dvKind = {}; // V9.12: [values 행][열] → 'one'|'start'|'end'|'mid' (진행결과 칸 드롭다운 종류)
   EXPORT_EQUIPMENTS.forEach(function (eq) {
     const list = data.items.filter(function (o) { return o.eqId === eq[0] && inMonth(o); })
       .sort(function (a, b) { return (a.start - b.start) || (b.dur - a.dur); });
@@ -3384,6 +3405,16 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
       if (o.seq) { const lastD = new Date(Math.min(o.end, last)); seqRanges.push({ a1: sheetA1(rowIdx + 1, 3 + (firstD.getDate() - 1) * 2 + 1) + ':' + sheetA1(rowIdx + 1, 3 + (lastD.getDate() - 1) * 2 + 2), no: o.seqInfo.no }); } // V9.3 / V9.7: 그룹 색
       const text = exportDelayPrefix(o) + (o.night ? '🌙 ' : '') + (o.prot ? '🛡️ ' : '') + o.text; // V7.2: [미입고] 등
       const seqPos = o.seq ? text.indexOf(o.seq) : -1; // V9.7: 순번 굵게
+      const multi = o.dur > 1 && !o.virtual && !isExportMaintenance(o); // V9.12: 2일 이상 시험
+      const endKey = Utilities.formatDate(o.end, tz, 'yyyy-MM-dd');
+      // V9.12(A안): 종료일이 주말·휴일 → 다음 근무일부터 체크 없어도 '완료'로 간주
+      if (multi && ctx && !isExportDelayed(o) && o.status !== '완료' && isExportNonWork(o.end, data, tz)) {
+        const nw = nextExportWorkday(o.end, data, tz), today = ymdToDate(Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
+        const anyDelay = Object.keys(ctx.records).some(function (k) { return k.indexOf(o.id + '|') === 0 && ctx.records[k].value === '지연'; });
+        if (today >= nw && !anyDelay) {
+          if (!ctx.records[o.id + '|' + endKey]) { ctx.records[o.id + '|' + endKey] = { id: o.id, date: endKey, eq: eq[1] + ' ' + eq[2], title: o.title, value: '완료', updatedAt: new Date().toISOString(), autoDone: true }; ctx.changed = true; }
+        }
+      }
       for (let d = new Date(Math.max(o.start, first)); d <= o.end && d <= last; d.setDate(d.getDate() + 1)) {
         const col = 3 + (d.getDate() - 1) * 2;
         values[rowIdx][col] = text; bgs[rowIdx][col] = color; fcs[rowIdx][col] = font;
@@ -3393,7 +3424,18 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
         if (!o.virtual && ctx) { // V6.4: 현장 기록 칸(💧 방치 표시는 제외)
           const dk = Utilities.formatDate(d, tz, 'yyyy-MM-dd');
           const rec = ctx.records[o.id + '|' + dk];
-          const auto = exportAutoResult(o); // V7.4: 웹앱 미입고·지연 자동 표시(현장 기록 우선)
+          let auto = exportAutoResult(o); // V7.4: 웹앱 미입고·지연 자동 표시(현장 기록 우선)
+          let kind = 'one';
+          if (multi) { // V9.12: 시작 / 끝 / 중간(주말 포함)
+            kind = dk === Utilities.formatDate(o.start, tz, 'yyyy-MM-dd') ? 'start' : dk === endKey ? 'end' : 'mid';
+            if (kind === 'mid' && !auto) auto = FIELD_MID_MARK;
+            if (kind === 'mid' && (!rec || rec.value === FIELD_MID_MARK)) { bgs[rowIdx][col + 1] = FIELD_MID_BG; fcs[rowIdx][col + 1] = FIELD_MID_FONT; }
+          }
+          if (rec && kind !== 'one') { // 예전에 적어 둔 값이 새 목록에 없으면 그 칸은 전체 목록 유지(기록 보존)
+            const lst = kind === 'start' ? FIELD_START_STATUSES : kind === 'end' ? FIELD_END_STATUSES : FIELD_MID_STATUSES;
+            if (lst.indexOf(rec.value) < 0) kind = 'one';
+          }
+          (dvKind[rowIdx] = dvKind[rowIdx] || {})[col + 1] = kind;
           values[rowIdx][col + 1] = rec ? rec.value : auto;
           ctx.newMap.push([tabName, rowIdx + 1, col + 2, o.id, dk, eq[1] + ' ' + eq[2], o.title, rec ? '' : auto]);
           ctx.placeable[o.id + '|' + dk] = 1;
@@ -3473,10 +3515,15 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
   if (nEq > 0) {
     const body = sh.getRange(firstEqRow, 1, nEq, W);
     body.clearDataValidations();
-    const rule = SpreadsheetApp.newDataValidation().requireValueInList(FIELD_STATUSES, true).setAllowInvalid(false)
-      .setHelpText('현장 진행여부를 고르세요(웹앱에는 반영되지 않음)').build();
+    const mkRule = function (list, help) { return SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(false).setHelpText(help).build(); };
+    const rules = { // V9.12: 1일 시험 = 전체 / 2일 이상 = 시작(투입)·끝(완료)·중간(▶ 자동, 문제 시 지연)
+      one: mkRule(FIELD_STATUSES, '현장 진행여부를 고르세요'),
+      start: mkRule(FIELD_START_STATUSES, '시작일: 투입 여부(샘플입고·진행·미입고)를 고르세요'),
+      end: mkRule(FIELD_END_STATUSES, '종료일: 완료 여부를 고르세요 (주말·휴일에 끝나면 다음 근무일에 자동 완료)'),
+      mid: mkRule(FIELD_MID_STATUSES, '중간·주말: 체크 불필요(▶). 문제가 생겼을 때만 지연을 고르세요')
+    };
     const dv = [];
-    for (let r = 0; r < nEq; r++) { const row = []; for (let c = 0; c < W; c++) row.push(c >= 3 && (c - 3) % 2 === 1 ? rule : null); dv.push(row); }
+    for (let r = 0; r < nEq; r++) { const row = [], kr = dvKind[firstEqRow - 1 + r] || {}; for (let c = 0; c < W; c++) row.push(c >= 3 && (c - 3) % 2 === 1 ? rules[kr[c] || 'one'] : null); dv.push(row); }
     body.setDataValidations(dv);
     for (let i = 0; i < days; i++) resultRanges.push(sh.getRange(firstEqRow, 5 + i * 2, nEq, 1));
     sh.getRange(6, 4, R - 5, W - 3).setHorizontalAlignment('left'); // V6.5: 계획 칸 왼쪽 정렬
@@ -3559,7 +3606,8 @@ function harvestFieldTab(ess, tabName, ctx) {
     if (String(m[3]) === '__att__') return; // V6.7: 근태 줄 표시(아래에서 따로 읽음)
     const row = +m[1], col = +m[2], key = String(m[3]) + '|' + String(m[4]);
     mapped[row + ',' + col] = 1;
-    const v = row <= R && col <= W ? String(vals[row - 1][col - 1] || '').trim() : '';
+    let v = row <= R && col <= W ? String(vals[row - 1][col - 1] || '').trim() : '';
+    if (v === FIELD_MID_MARK) v = ''; // V9.12: 중간 칸 자동 '▶'는 현장 기록 아님
     const old = ctx.records[key];
     const auto = String(m[7] || '');
     if (auto && !old && (v === auto || v === '')) return; // V7.4: 웹앱 자동 표시 값 그대로(또는 지움) → 현장 기록 아님
