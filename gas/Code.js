@@ -1,7 +1,9 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.12
+ * VERSION: V9.13
+ * - [버그수정] 🔒 일정 변경 이력이 장비 변경 등으로 안정 키가 어긋나면 안 보이던 문제 — 웹앱 원본(이관 후)에서는 일정 id(행 번호)가
+ *   변하지 않으므로, 이관 이후 기록은 같은 id면 함께 조회(getHistory)
  * - [출력] 2일 이상 시험의 진행결과 칸 체크 간소화(현장 컴플레인 반영)
  *   · 시작일 칸 = 투입 체크(샘플입고·진행·미입고·지연) / 종료일 칸 = 완료 체크(완료·지연)
  *   · 중간·주말 칸 = 회색 '▶' 자동(체크 불필요, 문제 있을 때만 '지연' 선택) — 1일 시험은 기존과 같음
@@ -2549,6 +2551,13 @@ function getMonthHistory(month) {
       changedAt: h.changedAt, reason: h.reason || '', stableKey: h.stableKey || '' }));
 }
 
+function localMigrationTime() { // V9.13: '원본일정(웹앱)' 탭 A1의 이관 시각(ISO)
+  try {
+    const sh = localMasterSheet();
+    const m = sh ? String(sh.getRange(1, 1).getValue()).match(/(\d{4}-\d{2}-\d{2}T[\d:.]+Z)/) : null;
+    return m ? m[1] : '';
+  } catch (e) { return ''; }
+}
 function getHistoryForSchedule(scheduleId, eqId, rawContent, title) {
   const all = sheetToObjects(historySheet());
   let rows;
@@ -2558,7 +2567,11 @@ function getHistoryForSchedule(scheduleId, eqId, rawContent, title) {
     // 기록 당시 제목이 지금 이 일정의 제목과 같은 것만 이 일정의 이력으로 인정한다.
     const key = buildHistoryStableKey(eqId, rawContent);
     const titleNorm = String(title || '').trim();
+    // V9.13: 웹앱 원본(이관 후)에서는 🔒 일정 id(= 행 번호)가 수정·이동·장비 변경에도 그대로이므로, 이관 이후 기록은
+    //   같은 id면 이 일정 이력으로 인정 — 장비 변경 등으로 안정 키가 어긋나도 이력이 사라지지 않게
+    const since = isLocalMode() ? localMigrationTime() : '';
     rows = all.filter(h => {
+      if (since && String(h.scheduleId) === String(scheduleId) && String(h.changedAt || '') >= since) return true;
       if (h.stableKey) return String(h.stableKey) === key;
       return String(h.scheduleId).indexOf('master_') === 0 && titleNorm && String(h.scheduleTitle || '').trim() === titleNorm;
     });
