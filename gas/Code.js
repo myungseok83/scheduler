@@ -1,7 +1,9 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.10
+ * VERSION: V9.11
+ * - [버그수정] 🔒 원본 일정 '지연' 저장 실패 — V9.10에서 원본 시트 쓰기 쪽만 '검증지연'을 허용하고, 실제로 먼저 거치는
+ *   웹앱 원본(스냅샷) 처리 경로(updateMasterProgressStatus 로컬 처리)는 여전히 막혀 있어 '지원하지 않는 상태 값'으로 실패하던 문제
  * - [기능추가] ⚠️ 🔒 원본 일정 진행상태에 '지연' 지원(웹앱 V9.70) — updateMasterProgressStatus가 '검증지연'도 받아
  *   원본 진행결과 칸에 기록(원본 집계가 이미 인식하는 값)
  * - [출력] 연계 막대 테두리 원복(V9.3 방식: 연보라 점선) — 그룹별 색 굵은 선은 되돌림. 순번 굵게(V9.8)는 유지
@@ -2953,7 +2955,7 @@ function handleLocalAction(action, body) {
   if (action === 'updateMasterProgressStatus') {
     const s = body.schedule, v = body.statusValue;
     if (!s || String(s.id).indexOf('master_') !== 0) return { status: 'fail', message: '잘못된 요청입니다.' };
-    if (v !== '완료' && v !== '' && v !== '미입고') return { status: 'fail', message: '지원하지 않는 상태 값입니다.' };
+    if (v !== '완료' && v !== '' && v !== '미입고' && v !== '검증지연') return { status: 'fail', message: '지원하지 않는 상태 값입니다.' }; // V9.11: 검증지연(웹앱 '지연')
     const matchText = s.rawContent != null ? s.rawContent : s.desc;
     const n = patchMasterSnapshot({ id: s.id, eqId: s.eqId, startDate: s.startDate, rawContent: matchText }, { status: v }, local);
     if (!n) return { status: 'fail', message: '웹앱 원본에서 이 일정을 찾지 못했습니다. 🔄 새로고침 후 다시 시도해주세요.' };
