@@ -1,7 +1,9 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.9
+ * VERSION: V9.10
+ * - [기능추가] ⚠️ 🔒 원본 일정 진행상태에 '지연' 지원(웹앱 V9.70) — updateMasterProgressStatus가 '검증지연'도 받아
+ *   원본 진행결과 칸에 기록(원본 집계가 이미 인식하는 값)
  * - [출력] 연계 막대 테두리 원복(V9.3 방식: 연보라 점선) — 그룹별 색 굵은 선은 되돌림. 순번 굵게(V9.8)는 유지
  * - [출력] 연계 순번 글자 크기는 그대로(9) 두고 굵게만 — 행 높이(30px) 넘지 않게
  * - [출력] 🔗 연계시험 식별 강화 — 같은 연계 그룹은 막대 테두리를 그룹별 색의 굵은 실선으로(①빨강 ②파랑 ③초록…, 모든 탭 같은 색),
@@ -2009,7 +2011,7 @@ function handleUpdateMasterProgressStatus(body) {
   const s = body.schedule;
   const statusValue = body.statusValue;
   if (!s || String(s.id).indexOf('master_') !== 0) return { status: 'fail', message: '잘못된 요청입니다.' };
-  if (statusValue !== '완료' && statusValue !== '' && statusValue !== '미입고') return { status: 'fail', message: '지원하지 않는 상태 값입니다.' }; // V1.37.4: 미입고 추가
+  if (statusValue !== '완료' && statusValue !== '' && statusValue !== '미입고' && statusValue !== '검증지연') return { status: 'fail', message: '지원하지 않는 상태 값입니다.' }; // V1.37.4: 미입고 · V9.10: 검증지연(웹앱 '지연')
   const mapped = mapEqIdToNameNum(s.eqId);
   if (!mapped) return { status: 'fail', message: '매칭되는 장비가 아닙니다.' };
 
