@@ -1,7 +1,10 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.13
+ * VERSION: V9.14
+ * - [기능추가] ❌ 계획취소(웹앱 V9.78) — 🔒 원본 일정 진행결과에 '계획취소' 허용(updateMasterProgressStatus 두 경로)
+ *   · 출력시트: 계획취소 일정은 '[계획취소]' 머리글 + 회색으로 표시, 진행결과 칸 자동값 없음 · 💧 습기 방치 표시 제외
+ * [V9.13]
  * - [버그수정] 🔒 일정 변경 이력이 장비 변경 등으로 안정 키가 어긋나면 안 보이던 문제 — 웹앱 원본(이관 후)에서는 일정 id(행 번호)가
  *   변하지 않으므로, 이관 이후 기록은 같은 id면 함께 조회(getHistory)
  * - [출력] 2일 이상 시험의 진행결과 칸 체크 간소화(현장 컴플레인 반영)
@@ -589,7 +592,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.4';
+const GAS_VERSION = 'V9.14';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -2020,7 +2023,7 @@ function handleUpdateMasterProgressStatus(body) {
   const s = body.schedule;
   const statusValue = body.statusValue;
   if (!s || String(s.id).indexOf('master_') !== 0) return { status: 'fail', message: '잘못된 요청입니다.' };
-  if (statusValue !== '완료' && statusValue !== '' && statusValue !== '미입고' && statusValue !== '검증지연') return { status: 'fail', message: '지원하지 않는 상태 값입니다.' }; // V1.37.4: 미입고 · V9.10: 검증지연(웹앱 '지연')
+  if (statusValue !== '완료' && statusValue !== '' && statusValue !== '미입고' && statusValue !== '검증지연' && statusValue !== '계획취소') return { status: 'fail', message: '지원하지 않는 상태 값입니다.' }; // V1.37.4: 미입고 · V9.10: 검증지연(웹앱 '지연')
   const mapped = mapEqIdToNameNum(s.eqId);
   if (!mapped) return { status: 'fail', message: '매칭되는 장비가 아닙니다.' };
 
@@ -2973,7 +2976,7 @@ function handleLocalAction(action, body) {
   if (action === 'updateMasterProgressStatus') {
     const s = body.schedule, v = body.statusValue;
     if (!s || String(s.id).indexOf('master_') !== 0) return { status: 'fail', message: '잘못된 요청입니다.' };
-    if (v !== '완료' && v !== '' && v !== '미입고' && v !== '검증지연') return { status: 'fail', message: '지원하지 않는 상태 값입니다.' }; // V9.11: 검증지연(웹앱 '지연')
+    if (v !== '완료' && v !== '' && v !== '미입고' && v !== '검증지연' && v !== '계획취소') return { status: 'fail', message: '지원하지 않는 상태 값입니다.' }; // V9.11: 검증지연(웹앱 '지연')
     const matchText = s.rawContent != null ? s.rawContent : s.desc;
     const n = patchMasterSnapshot({ id: s.id, eqId: s.eqId, startDate: s.startDate, rawContent: matchText }, { status: v }, local);
     if (!n) return { status: 'fail', message: '웹앱 원본에서 이 일정을 찾지 못했습니다. 🔄 새로고침 후 다시 시도해주세요.' };
@@ -3091,7 +3094,7 @@ function assignTestColor(o, prev) {
   return { colorIdx: idx, end: o.end };
 }
 function exportItemStyle(o) { // [배경, 글씨]
-  if (isExportDelayed(o)) return [EXPORT_DELAY_COLOR, EXPORT_DELAY_FONT];
+  if (isExportDelayed(o) || isExportCancelled(o)) return [EXPORT_DELAY_COLOR, EXPORT_DELAY_FONT]; // V9.14: 계획취소도 회색
   if (o.virtual) return [EXPORT_HM_SOAK_COLOR, EXPORT_HM_SOAK_FONT];
   for (const p in EXPORT_MAINT_COLOR) if (String(o.id).indexOf(p) === 0) return [EXPORT_MAINT_COLOR[p], '#ffffff'];
   return [o._tcolor || EXPORT_TEST_PALETTE[testColorIndex(o)], EXPORT_TEST_FONT];
@@ -3119,7 +3122,8 @@ function exportAutoResult(o) { // V7.4: 진행결과 칸 자동 표시 값(드�
   return o.status === '미입고' ? '미입고' : '지연';
 }
 function isExportDelayed(o) { return !o.virtual && !isExportMaintenance(o) && !!EXPORT_DELAY_STATUSES[o.status]; }
-function exportDelayPrefix(o) { return (isExportDelayed(o) ? '[' + o.status + '] ' : '') + (o.seq ? o.seq + ' ' : ''); } // V8.6: 연계 번호
+function isExportCancelled(o) { return !o.virtual && o.status === '계획취소'; } // V9.14
+function exportDelayPrefix(o) { return ((isExportDelayed(o) || isExportCancelled(o)) ? '[' + o.status + '] ' : '') + (o.seq ? o.seq + ' ' : ''); } // V8.6: 연계 번호 · V9.14: [계획취소]
 function seqNoText(n) { // V8.6: 웹앱과 같은 원문자(①~㊿, 그 뒤는 (51))
   if (n >= 1 && n <= 20) return String.fromCharCode(0x2460 + n - 1);
   if (n >= 21 && n <= 35) return String.fromCharCode(0x3251 + n - 21);
@@ -3257,7 +3261,7 @@ function addHumidityStorageVirtuals(items, apps) {
   items.forEach(function (o) {
     if (o.eqId.indexOf('hm_') !== 0 || o.eqId === 'hm_1' || o.virtual) return; // V9.1: 습기 1호는 기간 전체 사용(환경챔버 규칙) → 방치 없음
     if (isExportMaintenance(o)) return; // V6.1: 고장·보수 기록은 시료가 없으니 방치 없음
-    if (o.status === '미입고' || o.status === '검증지연' || o.status === '지연') return;
+    if (o.status === '미입고' || o.status === '검증지연' || o.status === '지연' || o.status === '계획취소') return; // V9.14: 계획취소
     if (o.dur < 2) return;
     let cur = null;
     const ovr = ov[o.eqId + '|' + Utilities.formatDate(o.start, tz, 'yyyy-MM-dd') + '|' + String(o.title || '').trim()] || {};
