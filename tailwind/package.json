@@ -1,0 +1,7 @@
+{
+  "name": "scheduler-tailwind-build",
+  "private": true,
+  "description": "index.html 안의 Tailwind 디자인(CSS)을 미리 만들어 넣는 도구",
+  "scripts": { "build": "node build.js", "check": "node build.js --check" },
+  "dependencies": { "tailwindcss": "3.4.17", "postcss": "8.4.49", "lightningcss": "1.28.2" }
+}
