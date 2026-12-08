@@ -1,7 +1,12 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.14
+ * VERSION: V9.15
+ * - [기능추가] 🏷️ 시험결과 판정(웹앱 V9.81) — OK / NG / 조건부OK / 보류. 새 시트 'Judgments'(key·judgment·reason·updatedBy·updatedAt),
+ *   key는 앱 일정 'app:'+id, 🔒 원본 일정 'master:'+장비::원문(연계 그룹과 같은 안정 키, 원본 수정 시 함께 이관)
+ *   · 새 액션 setJudgment(빈 값 = 판정 지우기, NG는 사유 필수) · readAll()이 일정마다 judgment/judgmentReason/judgmentBy/judgmentAt
+ *   · 출력시트: 제목 앞에 [OK]/[NG]/[조건부OK]/[보류], 메모에 판정 사유
+ * [V9.14]
  * - [기능추가] ❌ 계획취소(웹앱 V9.78) — 🔒 원본 일정 진행결과에 '계획취소' 허용(updateMasterProgressStatus 두 경로)
  *   · 출력시트: 계획취소 일정은 '[계획취소]' 머리글 + 회색으로 표시, 진행결과 칸 자동값 없음 · 💧 습기 방치 표시 제외
  * [V9.13]
@@ -592,7 +597,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.14';
+const GAS_VERSION = 'V9.15';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -605,6 +610,8 @@ const SHEET_BEAM_HOURS = 'MasterHours'; // V1.30.0: 배광UNIT 마스터 일정�
 const SHEET_RESCHEDULE = 'MasterReschedule'; // V1.31.0: 미입고 마스터 일정의 "재일정 수립됨" 표시 — 안정 키 저장소
 const SHEET_SHIFT = 'MasterShift'; // V1.32.0: 배광UNIT 마스터 일정의 "주간/야간 수동 지정" — 안정 키 저장소
 const SHEET_ARRIVAL = 'MasterArrival'; // V1.37.5: 원본 일정 '입고완료' 표시 — 안정 키 저장소
+const SHEET_JUDGMENTS = 'Judgments'; // V9.15: 시험결과 판정(OK/NG/조건부OK/보류)
+const JUDGMENT_VALUES = { 'OK': 1, 'NG': 1, '조건부OK': 1, '보류': 1 };
 const SHEET_REVIEWS = 'MasterReviews'; // V1.36.0: 마스터 일정 결과 리뷰 — 안정 키('장비+원본 셀 내용') 저장소
 const SHEET_SEQ_GROUPS = 'SequenceGroups'; // V1.33.0: 연계 시험 그룹 메타(이름/최대간격)
 const SHEET_SEQ_MEMBERS = 'SequenceMembers'; // V1.33.0: 연계 시험 그룹 소속(순서 포함)
@@ -747,6 +754,7 @@ function routePostAction(action, body) {
     case 'setMasterReschedule': return handleSetMasterReschedule(body); // V1.31.0
     case 'setMasterShift': return handleSetMasterShift(body); // V1.32.0
     case 'setMasterReview': return handleSetMasterReview(body); // V1.36.0
+    case 'setJudgment': return handleSetJudgment(body); // V9.15
     case 'setMasterArrival': return handleSetMasterArrival(body); // V1.37.5
     case 'saveSequenceGroup': return handleSaveSequenceGroup(body); // V1.33.0
     case 'deleteSequenceGroup': return handleDeleteSequenceGroup(body); // V1.33.0
@@ -821,6 +829,41 @@ function readMasterReschedules() {
 // 다른 일정에 붙었음. 이제 안정 키로 저장하고, 마스터 수정 시 migrateMasterKeys가 새 키로 이관한다.
 function reviewsSheet() {
   return getOrCreateSheet(SHEET_REVIEWS, ['key', 'reviewText', 'updatedBy', 'updatedAt']);
+}
+// V9.15: 🏷️ 시험결과 판정 — key: 앱 일정 'app:'+id / 🔒 원본 일정 'master:'+buildProtectionKey
+function judgmentsSheet() {
+  return getOrCreateSheet(SHEET_JUDGMENTS, ['key', 'judgment', 'reason', 'updatedBy', 'updatedAt']);
+}
+function judgmentKeyOf(s) {
+  return (String(s.id).indexOf('master_') === 0) ? ('master:' + buildProtectionKey(s.eqId, s.rawContent)) : ('app:' + s.id);
+}
+function readJudgments() {
+  const map = {};
+  try { sheetToObjects(judgmentsSheet()).forEach(function (r) { if (r.key && r.judgment) map[String(r.key)] = r; }); } catch (e) {}
+  return map;
+}
+function handleSetJudgment(body) {
+  const id = String(body.scheduleId || '');
+  if (!id) return { status: 'fail', message: '잘못된 요청입니다.' };
+  let key;
+  if (id.indexOf('master_') === 0) {
+    const m = body.master || {};
+    if (!m.eqId || !m.rawContent) return { status: 'fail', message: '원본 일정 정보가 없습니다.' };
+    key = 'master:' + buildProtectionKey(m.eqId, m.rawContent);
+  } else key = 'app:' + id;
+  const judgment = String(body.judgment || '').trim();
+  const reason = String(body.reason || '').trim();
+  if (judgment && !JUDGMENT_VALUES[judgment]) return { status: 'fail', message: '지원하지 않는 판정 값입니다.' };
+  if (judgment === 'NG' && !reason) return { status: 'fail', message: 'NG 판정은 사유가 필요합니다.' };
+  const sh = judgmentsSheet();
+  const data = sh.getDataRange().getValues();
+  let rowIndex = -1;
+  for (let i = 1; i < data.length; i++) { if (String(data[i][0]) === key) { rowIndex = i + 1; break; } }
+  if (!judgment) { if (rowIndex > -1) sh.deleteRow(rowIndex); return { status: 'success' }; }
+  const row = [key, judgment, reason, body.updatedBy || '', new Date().toISOString()];
+  if (rowIndex > -1) sh.getRange(rowIndex, 1, 1, row.length).setValues([row]);
+  else sh.appendRow(row);
+  return { status: 'success' };
 }
 function readMasterReviews() {
   const rows = sheetToObjects(reviewsSheet());
@@ -1062,6 +1105,7 @@ function readAll() {
   tmark('merge');
   const sequences = readSequences();
   tmark('sequences');
+  const judgments = readJudgments(); // V9.15
   const memberIndex = {}; // memberKey -> { groupId, order }
   sequences.forEach(function (g) {
     g.members.forEach(function (m) { memberIndex[m.memberKey] = { groupId: g.groupId, order: m.order }; });
@@ -1073,6 +1117,11 @@ function readAll() {
     const hit = memberIndex[key];
     s.sequenceGroupId = hit ? hit.groupId : null;
     s.sequenceOrder = hit ? hit.order : null;
+    const jd = judgments[key]; // V9.15: 🏷️ 판정
+    s.judgment = jd ? String(jd.judgment) : '';
+    s.judgmentReason = jd ? String(jd.reason || '') : '';
+    s.judgmentBy = jd ? String(jd.updatedBy || '') : '';
+    s.judgmentAt = jd ? String(jd.updatedAt || '') : '';
   });
   const requests = sheetToObjects(requestsSheet());
   tmark('requests');
@@ -1704,6 +1753,7 @@ function migrateMasterKeys(oldEqId, oldRaw, newEqId, newRaw) {
   });
   // 여러 행이 가능한 저장소: 연계 그룹 멤버(memberKey), 변경이력(stableKey)
   rekeySheetColumn(sequenceMembersSheet(), 'memberKey', 'master:' + oldKey, 'master:' + newKey, false);
+  rekeySheetColumn(judgmentsSheet(), 'key', 'master:' + oldKey, 'master:' + newKey, true); // V9.15: 🏷️ 판정
   rekeySheetColumn(historySheet(), 'stableKey', 'master:' + oldKey, 'master:' + newKey, false);
 }
 function rekeySheetColumn(sh, colName, oldVal, newVal, unique) {
@@ -3123,7 +3173,17 @@ function exportAutoResult(o) { // V7.4: 진행결과 칸 자동 표시 값(드�
 }
 function isExportDelayed(o) { return !o.virtual && !isExportMaintenance(o) && !!EXPORT_DELAY_STATUSES[o.status]; }
 function isExportCancelled(o) { return !o.virtual && o.status === '계획취소'; } // V9.14
-function exportDelayPrefix(o) { return ((isExportDelayed(o) || isExportCancelled(o)) ? '[' + o.status + '] ' : '') + (o.seq ? o.seq + ' ' : ''); } // V8.6: 연계 번호 · V9.14: [계획취소]
+function exportDelayPrefix(o) { return ((isExportDelayed(o) || isExportCancelled(o)) ? '[' + o.status + '] ' : '') + (o.judge ? '[' + o.judge + '] ' : '') + (o.seq ? o.seq + ' ' : ''); } // V9.15: [OK]/[NG] 판정
+function exportJudgeNote(o) { return o.judge ? '\n판정: ' + o.judge + (o.judgeReason ? ' — ' + o.judgeReason : '') : ''; } // V9.15
+function exportJudgeMarks(items) { // V9.15: 🏷️ 판정(연계 번호와 같은 키)
+  const jm = readJudgments();
+  items.forEach(function (o) {
+    if (o.virtual) return;
+    const key = o.src === 'master' ? 'master:' + buildProtectionKey(o.eqId, o.raw) : 'app:' + o.id;
+    const j = jm[key];
+    if (j) { o.judge = String(j.judgment); o.judgeReason = String(j.reason || ''); }
+  });
+} // V8.6: 연계 번호 · V9.14: [계획취소]
 function seqNoText(n) { // V8.6: 웹앱과 같은 원문자(①~㊿, 그 뒤는 (51))
   if (n >= 1 && n <= 20) return String.fromCharCode(0x2460 + n - 1);
   if (n >= 21 && n <= 35) return String.fromCharCode(0x3251 + n - 21);
@@ -3247,6 +3307,7 @@ function collectExportData() {
     items.push(o);
   });
   exportSeqMarks(items); // V8.6
+  exportJudgeMarks(items); // V9.15
   addHumidityStorageVirtuals(items, apps); // V6.0 · V9.4: 방치 챔버 변경 반영
   return { items: items, holidays: holidays, events: events, attendance: attendance };
 }
@@ -3435,7 +3496,7 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
       for (let d = new Date(Math.max(o.start, first)); d <= o.end && d <= last; d.setDate(d.getDate() + 1)) {
         const col = 3 + (d.getDate() - 1) * 2;
         values[rowIdx][col] = text; bgs[rowIdx][col] = color; fcs[rowIdx][col] = font;
-        notes[rowIdx][col] = text; // V6.8
+        notes[rowIdx][col] = text + exportJudgeNote(o); // V6.8 · V9.15: 판정 사유
         if (seqPos >= 0) (seqRich[rowIdx] = seqRich[rowIdx] || {})[col] = [seqPos, seqPos + o.seq.length];
         bgs[rowIdx][col + 1] = color; fcs[rowIdx][col + 1] = font;
         if (!o.virtual && ctx) { // V6.4: 현장 기록 칸(💧 방치 표시는 제외)
@@ -3931,7 +3992,7 @@ function renderGanttTab(ess, data) {
       if (o.seq) gSeqRanges.push({ a1: sheetA1(row + 1, C0 + a + 1) + ':' + sheetA1(row + 1, C0 + b + 1), no: o.seqInfo.no }); // V9.3 / V9.7
       const label = exportDelayPrefix(o) + (o.night ? '🌙 ' : '') + (o.virtual ? (o.half ? '💧½ ' : '💧 ') : '') + o.title;
       // V8.2: 막대 안 글자 없음 — 메모(전체 내용)를 막대 모든 칸에
-      const note = (o.virtual ? label + '\n' : exportDelayPrefix(o)) + o.text + '\n(' + Utilities.formatDate(o.start, tz, 'M/d') + ' ~ ' + Utilities.formatDate(o.end, tz, 'M/d') + ', ' + o.dur + '일)';
+      const note = (o.virtual ? label + '\n' : exportDelayPrefix(o)) + o.text + '\n(' + Utilities.formatDate(o.start, tz, 'M/d') + ' ~ ' + Utilities.formatDate(o.end, tz, 'M/d') + ', ' + o.dur + '일)' + exportJudgeNote(o); // V9.15
       const vis = exportParseVIS(o.title) || { vehicle: '', item: '', spec: '' }; // V8.8: 숨은 글자(선택 판별용)
       const vv = [exportVisNorm(vis.vehicle), exportVisNorm(vis.item), exportVisNorm(vis.spec)];
       vv.forEach(function (x, k) { if (x) visOpts[k][x] = 1; });
