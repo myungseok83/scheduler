@@ -1,7 +1,10 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.18
+ * VERSION: V9.19
+ * - [출력] 시험자 칸: 2일 이상 시험은 시작일(첫날) 칸에만 표시(종료일 칸 제외) — 1일 시험은 그대로 매일
+ *   · 예전에 종료일 칸에 고른 이름은 기록에 남아 웹앱 시험자 표시에는 계속 포함
+ * [V9.18]
  * - [기능추가] 👷 시험자 웹앱 표시(웹앱 V9.92) — 출력시트 시험자 칸 기록을 일정별로 모아 새 시트 'Testers'(id·tester·updatedAt)에 저장
  *   · 현장 기록을 읽을 때마다(5분 주기·출력·📥 가져오기) 내용이 바뀐 경우에만 다시 씀 · readAll()이 일정마다 tester(이름, 날짜순·중복 제외)
  * [V9.17]
@@ -3570,8 +3573,8 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
           values[rowIdx][col + 1] = rec ? rec.value : auto;
           ctx.newMap.push([tabName, rowIdx + 1, col + 2, o.id, dk, eq[1] + ' ' + eq[2], o.title, rec ? '' : auto]);
           ctx.placeable[o.id + '|' + dk] = 1;
-          // V9.17: 시험자 칸 — 1일 시험은 매일, 2일 이상은 시작·종료일만(고장/보수 제외)
-          if (!isExportMaintenance(o) && (!multi || dk === Utilities.formatDate(o.start, tz, 'yyyy-MM-dd') || dk === endKey)) {
+          // V9.17: 시험자 칸 — 1일 시험은 매일, 2일 이상은 시작일만(V9.19)(고장/보수 제외)
+          if (!isExportMaintenance(o) && (!multi || dk === Utilities.formatDate(o.start, tz, 'yyyy-MM-dd'))) {
             const wrec = ctx.records[TESTER_KEY + o.id + '|' + dk];
             values[rowIdx][col + 2] = wrec ? wrec.value : '';
             (dvKind[rowIdx] = dvKind[rowIdx] || {})[col + 2] = exportTesterList(o.eqId) === TESTERS_MEASURE ? 'wm' : 'wd';
