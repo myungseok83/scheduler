@@ -1,7 +1,12 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.15
+ * VERSION: V9.16
+ * - [출력] 출력시트에서 '📊 간트차트'·'📅 장비별 캘린더'(+숨김 '_캘린더데이터') 탭 삭제 → '🚗 신차개발일정표' 탭(맨 앞) 추가
+ *   · 웹앱 대시보드 '🚗 차종별 개발현황'(vehicle_dev_config) 내용을 그대로 표시 — 별도 입력 없음, 웹앱 변경 없음
+ *   · 차종 | 1~5단계(단계명·일자) | 현재 구간 | 다음 단계 D-day(14일 이내 색 강조) | 월별 진행표(단계 달 진한 색, 사이 기간 연한 색, 이번 달 빨간 테두리)
+ *   · 차종 순서는 웹앱 설정(지정 순서/임박순)과 같음 · 개발현황 저장 시 다음 출력 때 자동 갱신
+ * [V9.15]
  * - [기능추가] 🏷️ 시험결과 판정(웹앱 V9.81) — OK / NG / 조건부OK / 보류. 새 시트 'Judgments'(key·judgment·reason·updatedBy·updatedAt),
  *   key는 앱 일정 'app:'+id, 🔒 원본 일정 'master:'+장비::원문(연계 그룹과 같은 안정 키, 원본 수정 시 함께 이관)
  *   · 새 액션 setJudgment(빈 값 = 판정 지우기, NG는 사유 필수) · readAll()이 일정마다 judgment/judgmentReason/judgmentBy/judgmentAt
@@ -597,7 +602,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.15';
+const GAS_VERSION = 'V9.16';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -3309,7 +3314,7 @@ function collectExportData() {
   exportSeqMarks(items); // V8.6
   exportJudgeMarks(items); // V9.15
   addHumidityStorageVirtuals(items, apps); // V6.0 · V9.4: 방치 챔버 변경 반영
-  return { items: items, holidays: holidays, events: events, attendance: attendance };
+  return { items: items, holidays: holidays, events: events, attendance: attendance, vehicleDev: readVehicleDevConfig(apps) }; // V9.16
 }
 
 // V6.0: 💧 습기시험 방치(웹앱 getHumidityStorageVirtuals와 같은 규칙) — 마지막날 6호(½일), 전날 7호, 그 앞은 8호
@@ -3911,312 +3916,158 @@ function renderSeqTab(ess, data) {
   sh.setColumnWidth(1, 50); sh.setColumnWidth(2, 160); sh.setColumnWidth(5, 110); sh.setColumnWidth(9, 130); sh.setColumnWidth(10, 320);
 }
 
-// ---------------- V8.0: 📊 간트차트 ----------------
-const GANTT_TAB = '📊 간트차트';
-const GANTT_DAY_WIDTH = 26;  // 하루 칸 너비(px)
-const GANTT_ROW_HEIGHT = 18; // 줄 높이(px)
-// V8.8: 웹앱 parseVehicleAndItem과 같은 규칙 — 차종=[ ] 안, 품목=그 뒤 첫 단어, 사양=STD/OPT/XLINE/EXP/GT/GTL/BASIS/SA로 시작하는 단어
-function exportParseVIS(title) {
-  const t = String(title || '');
-  const vm = t.match(/\[([^\]]+)\]/); if (!vm) return null;
-  const vehicle = vm[1].trim();
-  const after = t.slice(vm.index + vm[0].length).trim();
-  const sm = after.match(/\b(XLINE|GTL|STD|OPT|EXP|GT|BASIS|SA\b)/);
-  const first = after.split(/\s+/)[0] || '';
-  if (!first || (sm && sm.index === 0)) return { vehicle: vehicle, item: '', spec: sm ? after.slice(sm.index).split(/\s+/)[0] : '' };
-  return { vehicle: vehicle, item: first, spec: sm ? after.slice(sm.index).split(/\s+/)[0] : '' };
-}
-function exportVisNorm(v) { return String(v || '').trim().toUpperCase().replace(/\s+/g, ' '); }
-const GANTT_FILTER_LABELS = ['차종', '품목', '사양'];
-function ganttFilterCol(k, isValue) { return 2 + 11 + k * 7 + (isValue ? 2 : 0) + 1; } // 1부터 세는 열 번호(C0=2 기준)
-function renderGanttTab(ess, data) {
-  const tz = Session.getScriptTimeZone();
-  // V8.8: 이전에 고른 차종·품목·사양(다시 그려도 유지)
-  const prevSel = ['', '', ''];
-  try { const ps = ess.getSheetByName(GANTT_TAB); if (ps && ps.getMaxColumns() >= ganttFilterCol(2, true)) for (let k = 0; k < 3; k++) prevSel[k] = String(ps.getRange(1, ganttFilterCol(k, true)).getValue() || ''); } catch (e) {}
-  const visOpts = [{}, {}, {}];
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const start = new Date(today); start.setDate(start.getDate() - 7);
-  start.setDate(start.getDate() - ((start.getDay() + 6) % 7)); // 월요일로 맞춤
-  const end = new Date(today); end.setDate(end.getDate() + 56);
-  end.setDate(end.getDate() + (7 - end.getDay()) % 7); // 일요일로 맞춤
-  const days = Math.round((end - start) / 86400000) + 1;
-  const C0 = 2, W = C0 + days; // A=장비, B=호기, C~=날짜
-  const DOW = ['일', '월', '화', '수', '목', '금', '토'];
-  const dayIdx = function (d) { return Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - start) / 86400000); };
-  const holidaySet = {};
-  data.holidays.forEach(function (h) { for (let d = new Date(h.start); d <= h.end; d.setDate(d.getDate() + 1)) holidaySet[Utilities.formatDate(d, tz, 'yyyy-MM-dd')] = h.title; });
-  const values = [], bgs = [], fcs = [], notes = [];
-  const blank = function (v) { const r = []; for (let c = 0; c < W; c++) r.push(v); return r; };
-  const push = function (v, b, f, n) { values.push(v); bgs.push(b || blank(null)); fcs.push(f || blank(null)); notes.push(n || blank('')); };
-  const t1 = blank(''); t1[C0] = '📊 간트차트 · 출력 ' + Utilities.formatDate(new Date(), tz, 'M/d HH:mm'); // V8.8: 짧게(오른쪽에 선택 칸)
-  for (let k = 0; k < 3; k++) { t1[ganttFilterCol(k, false) - 1] = GANTT_FILTER_LABELS[k] + ' ▶'; t1[ganttFilterCol(k, true) - 1] = prevSel[k]; }
-  t1[ganttFilterCol(2, true) - 1 + 5] = '※ 노란 칸에서 고르면 해당 시험만 진하게(비우거나 전체 = 모두)';
-  push(t1);
-  // 머리글: 주(월요일 날짜) / 날짜 / 요일
-  const hw = blank(''), hd = blank(''), hy = blank(''), hb = blank('#e2e8f0'), hf = blank('#334155');
-  hw[0] = '시험장비'; hw[1] = '호기';
-  for (let i = 0; i < days; i++) {
-    const d = new Date(start); d.setDate(d.getDate() + i);
-    const c = C0 + i;
-    if (d.getDay() === 1) hw[c] = (d.getMonth() + 1) + '/' + d.getDate() + ' 주';
-    hd[c] = d.getDate() === 1 ? (d.getMonth() + 1) + '/1' : String(d.getDate());
-    hy[c] = DOW[d.getDay()];
-    const isHol = holidaySet[Utilities.formatDate(d, tz, 'yyyy-MM-dd')];
-    if (isHol || d.getDay() === 0) { hb[c] = '#fecdd3'; hf[c] = '#be123c'; } else if (d.getDay() === 6) { hb[c] = '#dbeafe'; hf[c] = '#1d4ed8'; }
-  }
-  const dayBg = blank(null); // V8.4: 계획 칸 주말·공휴일 음영
-  for (let i = 0; i < days; i++) { const d = new Date(start); d.setDate(d.getDate() + i); if (holidaySet[Utilities.formatDate(d, tz, 'yyyy-MM-dd')] || d.getDay() === 0) dayBg[C0 + i] = '#fff1f2'; else if (d.getDay() === 6) dayBg[C0 + i] = '#eff6ff'; }
-  const hn = blank(''); for (let i = 0; i < days; i++) { const d = new Date(start); d.setDate(d.getDate() + i); const h = holidaySet[Utilities.formatDate(d, tz, 'yyyy-MM-dd')]; if (h) hn[C0 + i] = '🎌 ' + h; }
-  push(hw, hb.slice(), hf.slice()); push(hd, hb.slice(), hf.slice(), hn); push(hy, hb.slice(), hf.slice());
-  const HEAD = values.length; // 4
-  const unitBlocks = [], nameBlocks = [], groupBottoms = [], gStartCells = [], gSeqRanges = []; // V9.3
-  EXPORT_EQUIPMENTS.forEach(function (eq) {
-    const list = data.items.filter(function (o) { return o.eqId === eq[0] && o.end >= start && o.start <= end; })
-      .sort(function (a, b) { return (a.start - b.start) || (b.dur - a.dur); });
-    const laneEnd = [], lanePrev = [];
-    list.forEach(function (o) {
-      let lane = 0;
-      while (lane < laneEnd.length && laneEnd[lane] >= o.start) lane++;
-      laneEnd[lane] = o.end; o._glane = lane;
-      lanePrev[lane] = assignTestColor(o, lanePrev[lane]); // V8.1
-    });
-    const lanes = Math.max(1, laneEnd.length);
-    const startRow = values.length;
-    for (let l = 0; l < lanes; l++) { const r = blank(''); r[0] = eq[1]; r[1] = eq[2]; push(r, dayBg.slice()); }
-    list.forEach(function (o) {
-      const st = exportItemStyle(o); // V8.1
-      const row = startRow + o._glane, color = st[0], font = st[1];
-      const a = Math.max(0, dayIdx(o.start)), b = Math.min(days - 1, dayIdx(o.end));
-      gStartCells.push(sheetA1(row + 1, C0 + a + 1));
-      if (o.seq) gSeqRanges.push({ a1: sheetA1(row + 1, C0 + a + 1) + ':' + sheetA1(row + 1, C0 + b + 1), no: o.seqInfo.no }); // V9.3 / V9.7
-      const label = exportDelayPrefix(o) + (o.night ? '🌙 ' : '') + (o.virtual ? (o.half ? '💧½ ' : '💧 ') : '') + o.title;
-      // V8.2: 막대 안 글자 없음 — 메모(전체 내용)를 막대 모든 칸에
-      const note = (o.virtual ? label + '\n' : exportDelayPrefix(o)) + o.text + '\n(' + Utilities.formatDate(o.start, tz, 'M/d') + ' ~ ' + Utilities.formatDate(o.end, tz, 'M/d') + ', ' + o.dur + '일)' + exportJudgeNote(o); // V9.15
-      const vis = exportParseVIS(o.title) || { vehicle: '', item: '', spec: '' }; // V8.8: 숨은 글자(선택 판별용)
-      const vv = [exportVisNorm(vis.vehicle), exportVisNorm(vis.item), exportVisNorm(vis.spec)];
-      vv.forEach(function (x, k) { if (x) visOpts[k][x] = 1; });
-      const key = '|V=' + vv[0] + '|I=' + vv[1] + '|S=' + vv[2] + '|';
-      for (let i = a; i <= b; i++) { bgs[row][C0 + i] = color; fcs[row][C0 + i] = color; values[row][C0 + i] = key; }
-      notes[row][C0 + a] = note; // V8.3: 메모는 첫 칸에만
-    });
-    unitBlocks.push([startRow + 1, lanes]);
-    const ln = nameBlocks.length ? nameBlocks[nameBlocks.length - 1] : null;
-    if (ln && ln.name === eq[1]) ln[1] += lanes; else { const nb = [startRow + 1, lanes]; nb.name = eq[1]; nameBlocks.push(nb); }
-    groupBottoms.push(values.length);
+// ---------------- V9.16: 🚗 신차개발일정표 (간트차트·장비별 캘린더 대체) ----------------
+// 웹앱 대시보드 '🚗 차종별 개발현황'(설정 레코드 eqId 'vehicle_dev_config', desc=JSON)을 그대로 표시 — 별도 입력 없음
+const OLD_CAL_TAB = '📅 장비별 캘린더', OLD_CAL_DATA_TAB = '_캘린더데이터', OLD_GANTT_TAB = '📊 간트차트'; // V9.16: 삭제 대상
+const VD_TAB = '🚗 신차개발일정표';
+const VD_X_DEFAULT = ['P0', 'P1', 'P2', 'M', 'SOP'];
+const VD_X_COLORS = ['#0ea5e9', '#eab308', '#f97316', '#ef4444', '#b91c1c']; // 웹앱과 같은 단계 색
+const VD_X_TINTS = ['#e0f2fe', '#fef9c3', '#ffedd5', '#fee2e2', '#fecaca'];  // 구간(다음 단계로 가는 중) 연한 색
+function removeOldExportTabs(ess) {
+  [OLD_GANTT_TAB, OLD_CAL_TAB, OLD_CAL_DATA_TAB].forEach(function (n) {
+    const s = ess.getSheetByName(n);
+    if (s && ess.getSheets().length > 1) { try { ess.deleteSheet(s); } catch (e) { Logger.log('옛 탭 삭제 실패(' + n + '): ' + e); } }
   });
-  // 시트 준비
-  let target = ess.getSheetByName(GANTT_TAB); // V8.9: 실제 탭(마지막에 한 번에 붙여넣음)
-  if (!target) {
-    const cal = ess.getSheetByName(CAL_TAB);
-    target = ess.insertSheet(GANTT_TAB, cal ? cal.getIndex() : 0);
+}
+// 웹앱 getVehicleDevConfig()와 같은 해석(예전 형식 포함)
+function readVehicleDevConfig(apps) {
+  const c = (apps || []).filter(function (a) { return String(a.eqId) === 'vehicle_dev_config' && a.status !== 'deleted'; })[0];
+  if (!c || !c.desc) return { sort: 'manual', rows: [] };
+  let v; try { v = JSON.parse(c.desc); } catch (e) { return { sort: 'manual', rows: [] }; }
+  const normRow = function (r) {
+    r = r || {};
+    let st;
+    if (Array.isArray(r.stages)) st = r.stages.slice(0, 5).map(function (s, i) { return { label: String((s && s.label) || VD_X_DEFAULT[i]), date: String((s && s.date) || '') }; });
+    else st = [{ label: 'P0', date: r.p0 || '' }, { label: 'P1', date: r.p1 || '' }, { label: 'P2', date: r.p2 || '' }, { label: 'M', date: '' }, { label: 'SOP', date: r.sop || '' }];
+    while (st.length < 5) st.push({ label: VD_X_DEFAULT[st.length], date: '' });
+    st.forEach(function (s) { if (!/^\d{4}-\d{2}-\d{2}$/.test(s.date)) s.date = ''; });
+    return { name: String(r.name || '').trim(), stages: st };
+  };
+  if (Array.isArray(v)) return { sort: 'auto', rows: v.map(normRow).filter(function (r) { return r.name; }) };
+  return { sort: v.sort === 'auto' ? 'auto' : 'manual', rows: (Array.isArray(v.rows) ? v.rows : []).map(normRow).filter(function (r) { return r.name; }) };
+}
+function vdXDiff(a, b) { // b - a (일)
+  const p = a.split('-').map(Number), q = b.split('-').map(Number);
+  return Math.round((Date.UTC(q[0], q[1] - 1, q[2]) - Date.UTC(p[0], p[1] - 1, p[2])) / 86400000);
+}
+function vdXMD(d) { return (+d.slice(5, 7)) + '/' + (+d.slice(8, 10)); }
+function vdXStatus(r, today) { // 웹앱 vdStatus와 같은 규칙
+  const ms = [];
+  r.stages.forEach(function (s, i) { if (s.date) ms.push({ slot: i, label: s.label || VD_X_DEFAULT[i], date: s.date }); });
+  if (!ms.length) return { ms: ms, text: '일자 미입력', next: null, d: null };
+  const passed = ms.filter(function (m) { return m.date <= today; });
+  const next = ms.filter(function (m) { return m.date > today; })[0] || null;
+  let text;
+  if (!passed.length) text = next.label + ' 전';
+  else if (!next) { const last = ms[ms.length - 1]; text = last.label + ' 이후 (D+' + vdXDiff(last.date, today) + ')'; }
+  else text = passed[passed.length - 1].label + ' → ' + next.label + ' 진행 중';
+  return { ms: ms, text: text, next: next, d: next ? vdXDiff(today, next.date) : null };
+}
+function renderVehicleDevTab(ess, data) {
+  const tz = Session.getScriptTimeZone();
+  const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+  const cfg = data.vehicleDev || { sort: 'manual', rows: [] };
+  let rows = cfg.rows.map(function (r) { return { r: r, st: vdXStatus(r, today) }; });
+  if (cfg.sort === 'auto') rows.sort(function (a, b) {
+    const ka = a.st.next ? a.st.next.date : '9999', kb = b.st.next ? b.st.next.date : '9999';
+    return ka < kb ? -1 : ka > kb ? 1 : (a.r.name < b.r.name ? -1 : a.r.name > b.r.name ? 1 : 0);
+  });
+  // 월 범위: 입력된 단계 일자 전체(오늘 포함) — 최대 오늘-12개월 ~ 시작+47개월
+  const ty = +today.slice(0, 4), tm = +today.slice(5, 7);
+  const mIdx = function (d) { return (+d.slice(0, 4)) * 12 + (+d.slice(5, 7)) - 1; };
+  let lo = ty * 12 + tm - 1 - 1, hi = ty * 12 + tm - 1 + 6;
+  rows.forEach(function (x) { x.st.ms.forEach(function (m) { lo = Math.min(lo, mIdx(m.date)); hi = Math.max(hi, mIdx(m.date)); }); });
+  lo = Math.max(lo, ty * 12 + tm - 1 - 12); hi = Math.min(hi, lo + 47);
+  const M = hi - lo + 1;
+  const C0 = 8; // A 차종 · B~F 1~5단계 · G 현재 구간 · H 다음 단계 · I~ 월
+  const W = C0 + M;
+  const values = [], bgs = [], fcs = [], notes = [];
+  const blank = function (v) { const a = []; for (let c = 0; c < W; c++) a.push(v); return a; };
+  const push = function (v, b, f, n) { values.push(v); bgs.push(b || blank(null)); fcs.push(f || blank('#0f172a')); notes.push(n || blank('')); };
+  const t1 = blank(''); t1[0] = '🚗 신차개발일정표 (웹앱 출력)   ·   최종 출력 ' + Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+  push(t1);
+  const t2 = blank(''); t2[0] = '※ 웹앱 대시보드 \'🚗 차종별 개발현황\' 내용이 자동으로 표시됩니다(이 탭은 직접 수정 불가) · 진한 칸 = 단계 일자, 연한 칸 = 다음 단계로 가는 기간';
+  push(t2, null, blank('#64748b'));
+  const hy = blank(''), hm = blank(''), hb = blank('#e2e8f0'), hf = blank('#334155');
+  hy[0] = '차종'; hy[1] = '1단계'; hy[2] = '2단계'; hy[3] = '3단계'; hy[4] = '4단계'; hy[5] = '5단계'; hy[6] = '현재 구간'; hy[7] = '다음 단계';
+  const todayCol = C0 + (ty * 12 + tm - 1 - lo);
+  for (let i = 0; i < M; i++) {
+    const k = lo + i, y = Math.floor(k / 12), mo = k % 12 + 1;
+    if (i === 0 || mo === 1) hy[C0 + i] = y + '년';
+    hm[C0 + i] = mo + '월';
   }
-  const sh = stagingSheet(ess);
-  try { sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).breakApart(); } catch (e) {}
-  sh.clear();
+  hb[todayCol] = '#f59e0b'; hf[todayCol] = '#ffffff';
+  push(hy, hb.slice(), hf.slice()); push(hm, hb.slice(), hf.slice());
+  const HEAD = values.length; // 4
+  rows.forEach(function (x) {
+    const r = x.r, st = x.st;
+    const v = blank(''), b = blank(null), f = blank('#0f172a'), n = blank('');
+    v[0] = r.name;
+    r.stages.forEach(function (s, i) {
+      v[1 + i] = s.date ? (s.label || VD_X_DEFAULT[i]) + '\n' + s.date.slice(2).replace(/-/g, '.') : (s.label ? s.label + '\n-' : '');
+      if (s.date) {
+        const past = s.date <= today;
+        b[1 + i] = past ? '#f1f5f9' : VD_X_TINTS[i]; f[1 + i] = past ? '#94a3b8' : '#0f172a';
+      }
+    });
+    v[6] = st.text;
+    if (st.next) {
+      v[7] = st.next.label + ' D-' + st.d;
+      if (st.d <= 14) { b[7] = VD_X_COLORS[st.next.slot]; f[7] = '#ffffff'; }
+    } else v[7] = st.ms.length ? '완료' : '-';
+    // 기간(연한 색): 앞 단계 일자 ~ 다음 단계 일자 사이 달 = 다음 단계 색
+    for (let j = 1; j < st.ms.length; j++) {
+      const a = mIdx(st.ms[j - 1].date), z = mIdx(st.ms[j].date);
+      for (let k = a; k <= z; k++) if (k >= lo && k <= hi) b[C0 + k - lo] = VD_X_TINTS[st.ms[j].slot];
+    }
+    // 단계 일자(진한 색): 같은 달에 여러 단계면 줄바꿈으로 함께
+    st.ms.forEach(function (m) {
+      const k = mIdx(m.date); if (k < lo || k > hi) return;
+      const c = C0 + k - lo;
+      v[c] = (v[c] ? v[c] + '\n' : '') + m.label + ' ' + vdXMD(m.date);
+      b[c] = VD_X_COLORS[m.slot]; f[c] = '#ffffff';
+      n[c] = (n[c] ? n[c] + '\n' : '') + r.name + ' ' + m.label + ' : ' + m.date;
+    });
+    push(v, b, f, n);
+  });
+  if (!rows.length) { const e = blank(''); e[0] = '등록된 차종이 없습니다 — 웹앱 대시보드 🚗 차종별 개발현황에서 ✏️ 편집으로 입력하세요.'; push(e, null, blank('#94a3b8')); }
   const R = values.length;
+  let target = ess.getSheetByName(VD_TAB);
+  if (!target) target = ess.insertSheet(VD_TAB, 0);
+  const sh = stagingSheet(ess);
   if (sh.getMaxRows() < R) sh.insertRowsAfter(sh.getMaxRows(), R - sh.getMaxRows());
   if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns());
-  if (sh.getMaxRows() > R + 5) sh.deleteRows(R + 6, sh.getMaxRows() - R - 5);
-  if (sh.getMaxColumns() > W) sh.deleteColumns(W + 1, sh.getMaxColumns() - W);
   const all = sh.getRange(1, 1, R, W);
-  all.setValues(values).setBackgrounds(bgs)
-    .setFontColors(fcs.map(function (r) { return r.map(function (c) { return c || '#000000'; }); }))
-    .setNotes(notes).setFontFamily(EXPORT_FONT).setFontSize(9).setVerticalAlignment('middle')
-    .setWrapStrategy(SpreadsheetApp.WrapStrategy.OVERFLOW); // 제목이 막대 위로 이어져 보이게
-  sh.getRange(1, C0 + 1).setFontSize(13).setFontWeight('bold');
-  // V8.7: 📍 오늘로 이동(A1) · 날짜 머리글 오늘 주황(조건부 서식)
-  const sY = start.getFullYear(), sM = start.getMonth() + 1, sD = start.getDate();
-  const gToday = 'DATE(' + sY + ',' + sM + ',' + sD + ')';
-  sh.getRange(1, 1, 1, 2).merge().setFormula('=IF(AND(TODAY()>=' + gToday + ',TODAY()-' + gToday + '<' + days + '),HYPERLINK("#gid=' + target.getSheetId()
-    + '&range="&ADDRESS(3,' + (C0 + 1) + '+(TODAY()-' + gToday + '),4),"📍 오늘로 이동"),"")')
-    .setFontWeight('bold').setFontColor('#b45309').setFontSize(10).setHorizontalAlignment('center');
-  // V8.8: 차종·품목·사양 선택 칸 + 맞지 않는 막대 흐리게
-  const selA1 = [0, 1, 2].map(function (k) { const a = sheetA1(1, ganttFilterCol(k, true)); return '$' + a.replace(/\d+$/, '') + '$1'; });
-  const keyCell = sheetA1(HEAD + 1, C0 + 1);
-  const field = ['V', 'I', 'S'];
-  const miss = [0, 1, 2].map(function (k) {
-    return 'AND(' + selA1[k] + '<>"",' + selA1[k] + '<>"전체",ISERROR(FIND("|' + field[k] + '="&UPPER(' + selA1[k] + ')&"|",' + keyCell + ')))';
-  });
-  const selOpen = [];
-  for (let k = 0; k < 3; k++) {
-    sh.getRange(1, ganttFilterCol(k, false), 1, 2).merge().setFontWeight('bold').setHorizontalAlignment('right').setFontSize(10);
-    const vr = sh.getRange(1, ganttFilterCol(k, true), 1, 5).merge();
-    vr.setBackground('#fef08a').setFontWeight('bold').setFontSize(10).setHorizontalAlignment('center');
-    const opts = ['전체'].concat(Object.keys(visOpts[k]).sort());
-    if (prevSel[k] && opts.indexOf(prevSel[k]) === -1) opts.push(prevSel[k]);
-    vr.setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(opts.slice(0, 500), true).setAllowInvalid(true).build());
-    selOpen.push(vr);
+  all.setValues(values).setBackgrounds(bgs).setFontColors(fcs).setNotes(notes)
+    .setFontFamily(EXPORT_FONT).setFontSize(10).setVerticalAlignment('middle');
+  sh.getRange(1, 1).setFontSize(14).setFontWeight('bold');
+  sh.getRange(2, 1).setFontSize(9);
+  sh.getRange(3, 1, 2, W).setFontWeight('bold').setHorizontalAlignment('center');
+  for (let c = 1; c <= C0; c++) sh.getRange(3, c, 2, 1).merge();
+  // 연도 머리글 병합
+  let ys = C0 + 1;
+  for (let i = 1; i <= M; i++) {
+    if (i === M || (lo + i) % 12 === 0) { const len = C0 + i + 1 - ys; if (len > 1) sh.getRange(3, ys, 1, len).merge(); ys = C0 + i + 1; }
   }
-  sh.getRange(1, ganttFilterCol(2, true) + 5).setFontColor('#64748b').setFontSize(9);
-  const gRules = [SpreadsheetApp.newConditionalFormatRule()
-    .whenFormulaSatisfied('=' + gToday + '+COLUMN(' + sheetA1(3, C0 + 1) + ')-' + (C0 + 1) + '=TODAY()')
-    .setBackground('#f59e0b').setFontColor('#ffffff').setBold(true).setRanges([sh.getRange(3, C0 + 1, 2, days)]).build()];
   if (R > HEAD) {
-    gRules.push(SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND(' + keyCell + '<>"",OR(' + miss.join(',') + '))')
-      .setBackground('#f1f5f9').setFontColor('#f1f5f9').setRanges([sh.getRange(HEAD + 1, C0 + 1, R - HEAD, days)]).build());
-    sh.getRange(HEAD + 1, C0 + 1, R - HEAD, days).setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP).setFontSize(6); // 숨은 글자 넘침 방지
+    const body = sh.getRange(HEAD + 1, 1, R - HEAD, W);
+    body.setWrap(true).setHorizontalAlignment('center');
+    sh.getRange(HEAD + 1, 1, R - HEAD, 1).setFontWeight('bold').setFontSize(11);
+    sh.getRange(HEAD + 1, C0 + 1, R - HEAD, M).setFontSize(9).setFontWeight('bold');
+    sh.getRange(HEAD + 1, 7, R - HEAD, 2).setFontWeight('bold');
+    if (rows.length) sh.setRowHeightsForced(HEAD + 1, R - HEAD, 40);
+    else sh.getRange(HEAD + 1, 1).setHorizontalAlignment('left').setWrap(false); // 틀 고정 열과 병합하지 않음
   }
-  sh.setConditionalFormatRules(gRules);
-  sh.getRange(2, 1, 3, W).setFontWeight('bold').setHorizontalAlignment('center').setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);
-  sh.getRange(2, C0 + 1, 1, W - C0).setHorizontalAlignment('left');
-  sh.getRange(HEAD + 1, 1, R - HEAD, 2).setFontWeight('bold').setHorizontalAlignment('center').setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);
-  sh.setFrozenRows(HEAD); sh.setFrozenColumns(C0);
-  sh.setColumnWidth(1, 90); sh.setColumnWidth(2, 44);
-  sh.setColumnWidths(C0 + 1, days, GANTT_DAY_WIDTH);
-  if (R > HEAD) sh.setRowHeightsForced(HEAD + 1, R - HEAD, GANTT_ROW_HEIGHT);
-  // 주 경계(월요일 앞) 세로선 · 장비 구분 가로선 · 오늘 열 빨간 테두리
-  sh.getRange(2, 1, R - 1, W).setBorder(true, true, true, true, null, null, '#94a3b8', SpreadsheetApp.BorderStyle.SOLID);
-  for (let i = 0; i < days; i++) {
-    const d = new Date(start); d.setDate(d.getDate() + i);
-    if (d.getDay() === 1) sh.getRange(2, C0 + 1 + i, R - 1, 1).setBorder(null, true, null, null, null, null, '#94a3b8', SpreadsheetApp.BorderStyle.SOLID);
-  }
-  groupBottoms.forEach(function (rb) { sh.getRange(rb, 1, 1, W).setBorder(null, null, true, null, null, null, '#475569', SpreadsheetApp.BorderStyle.SOLID_MEDIUM); });
-  drawStartLines(sh, gStartCells); // V8.1
-  drawSeqBorders(sh, gSeqRanges); // V9.3 / V9.7
-  const ti = dayIdx(today);
-  if (ti >= 0 && ti < days) sh.getRange(2, C0 + 1 + ti, R - 1, 1).setBorder(null, true, null, true, null, null, '#dc2626', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
-  // 병합: 장비명·호기·주 머리글
-  nameBlocks.forEach(function (b) { if (b[1] > 1) sh.getRange(b[0], 1, b[1], 1).merge(); });
-  unitBlocks.forEach(function (b) { if (b[1] > 1) sh.getRange(b[0], 2, b[1], 1).merge(); });
-  for (let i = 0; i < days; i++) {
-    const d = new Date(start); d.setDate(d.getDate() + i);
-    if (d.getDay() === 1) sh.getRange(2, C0 + 1 + i, 1, Math.min(7, days - i)).merge();
-  }
-  sh.getRange(2, 1, 3, 1).merge(); sh.getRange(2, 2, 3, 1).merge();
-  // 맨 앞쪽(캘린더 바로 뒤)으로
-  const cal = ess.getSheetByName(CAL_TAB);
-  const want = cal ? cal.getIndex() + 1 : 1;
-  const selDv = selOpen.map(function (r) { return r.getDataValidation(); });
-  commitStaged(sh, target, R, W, function (t) { // V8.9
-    if (R > HEAD) t.setRowHeightsForced(HEAD + 1, R - HEAD, GANTT_ROW_HEIGHT);
-    selOpen.forEach(function (r, i) { if (selDv[i]) t.getRange(r.getA1Notation()).setDataValidation(selDv[i]); });
-  });
-  if (target.getIndex() !== want) { ess.setActiveSheet(target); ess.moveActiveSheet(want); }
-  protectExportSheet(target, remapRanges(target, selOpen)); // V8.8: 선택 칸만 열어 둠
-}
-
-// ---------------- V6.3: 📅 장비별 캘린더 ----------------
-const CAL_TAB = '📅 장비별 캘린더', CAL_DATA_TAB = '_캘린더데이터';
-function renderCalendarTab(ess, data, months, ctx) {
-  const tz = Session.getScriptTimeZone();
-  try { ess.setSpreadsheetTimeZone(tz); } catch (e) {}
-  const eqName = {}; EXPORT_EQUIPMENTS.forEach(function (e) { eqName[e[0]] = e[1] + ' ' + e[2]; });
-  // ① 숨김 데이터 탭: 시작일 | 종료일 | 장비('*'=휴일·이벤트, 모든 장비에 표시) | 표시글
-  const rows = [];
-  data.items.forEach(function (o) {
-    const nm = eqName[o.eqId]; if (!nm) return;
-    const label = o.virtual ? (o.half ? '💧½ ' : '💧 ') + o.title : exportDelayPrefix(o) + (o.night ? '🌙 ' : '') + o.title; // V7.2
-    rows.push([o.start, o.end, nm, label]);
-  });
-  // V6.4: 현장 기록(그 날짜에 한 줄: 아이콘+값+제목)
-  const liveIds = {}; data.items.forEach(function (o) { if (!o.virtual) liveIds[o.id] = o; });
-  if (ctx) Object.keys(ctx.records).forEach(function (k) {
-    const r = ctx.records[k]; if (!r || !r.eq || !r.date) return;
-    const o = liveIds[r.id]; // 미반영(일정 이동·삭제 / 일정 없는 칸) 기록은 캘린더에 표시하지 않음
-    if (!o || Utilities.formatDate(o.start, tz, 'yyyy-MM-dd') > r.date || Utilities.formatDate(o.end, tz, 'yyyy-MM-dd') < r.date) return;
-    const d = ymdToDate(r.date); if (!d) return;
-    const st = FIELD_STYLE[r.value] || { icon: '•' };
-    rows.push([d, d, r.eq, '  ' + st.icon + r.value + ' · ' + r.title]);
-  });
-  data.holidays.forEach(function (o) { rows.push([o.start, o.end, '*', '🎌 ' + o.title]); });
-  data.events.forEach(function (o) { rows.push([o.start, o.end, '*', '📌 ' + o.title]); }); // V7.9: 다시 표시
-  rows.sort(function (a, b) { return (a[2] === '*' ? 0 : 1) - (b[2] === '*' ? 0 : 1) || (a[0] - b[0]) || (String(a[3]).indexOf('  ') === 0 ? 1 : 0) - (String(b[3]).indexOf('  ') === 0 ? 1 : 0); });
-  let ds = ess.getSheetByName(CAL_DATA_TAB);
-  if (!ds) ds = ess.insertSheet(CAL_DATA_TAB);
-  ds.clear();
-  const all = [['시작일', '종료일', '장비', '표시']].concat(rows);
-  if (ds.getMaxRows() < all.length) ds.insertRowsAfter(ds.getMaxRows(), all.length - ds.getMaxRows());
-  ds.getRange(1, 1, all.length, 4).setValues(all);
-  if (rows.length) ds.getRange(2, 1, rows.length, 2).setNumberFormat('yyyy-mm-dd');
-  protectExportSheet(ds);
-  try { ds.hideSheet(); } catch (e) {}
-
-  // ② 캘린더 탭(처음 한 번 만들고, 이후엔 드롭다운 목록만 갱신 — 고른 값 유지)
-  let sh = ess.getSheetByName(CAL_TAB);
-  const isNew = !sh;
-  if (!sh) sh = ess.insertSheet(CAL_TAB, 0);
-  if (isNew) buildCalendarLayout(sh, monthKeyOf(new Date())); // 틀은 처음 한 번만(이후 고른 값 유지)
-  const monthList = (months && months.length ? months : [monthKeyOf(new Date())]).slice();
-  const curMonth = monthKeyOf(new Date());
-  if (monthList.indexOf(curMonth) === -1) monthList.push(curMonth);
-  monthList.sort();
-  sh.getRange('B2').setDataValidation(SpreadsheetApp.newDataValidation()
-    .requireValueInList(EXPORT_EQUIPMENTS.map(function (e) { return e[1] + ' ' + e[2]; }), true).setAllowInvalid(false).build());
-  sh.getRange('E2').setNumberFormat('@').setDataValidation(SpreadsheetApp.newDataValidation()
-    .requireValueInList(monthList, true).setAllowInvalid(false).build());
-  try { // V8.7: 오늘 칸 노랑(조건부 서식, 맨 앞 우선순위) — 기존 탭에도 한 번 넣어 줌
-    const cr = sh.getConditionalFormatRules().filter(function (r) {
-      const bc = r.getBooleanCondition(); return !(bc && String(bc.getCriteriaValues()[0] || '').indexOf('TODAY()') > -1);
-    });
-    cr.unshift(SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND(A5<>"",$I$2+(ROW(A5)-5)*7+COLUMN(A5)-1=TODAY())')
-      .setBackground('#fde68a').setBold(true).setRanges([sh.getRange(5, 1, 6, 7)]).build());
-    sh.setConditionalFormatRules(cr);
-  } catch (eCf) { Logger.log('캘린더 오늘 표시 실패: ' + eCf); }
-  sh.getRange('A1').setValue('📅 장비별 캘린더 (웹앱 출력)   ·   최종 출력 ' + Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm'));
-  // 맨 앞으로
-  if (sh.getIndex() !== 1) { ess.setActiveSheet(sh); ess.moveActiveSheet(1); }
-  // 보호: 고르는 칸(B2, E2)만 열어 둠
-  try {
-    let pr = sh.getProtections(SpreadsheetApp.ProtectionType.SHEET)[0];
-    if (!pr) pr = sh.protect().setDescription('장비별 캘린더 — 노란 칸(B2·E2)만 선택 가능');
-    pr.setUnprotectedRanges([sh.getRange('B2'), sh.getRange('E2')]);
-    const me = Session.getEffectiveUser().getEmail();
-    const others = pr.getEditors().filter(function (u) { return u.getEmail() !== me; });
-    if (others.length) pr.removeEditors(others);
-    if (pr.canDomainEdit()) pr.setDomainEdit(false);
-  } catch (e) { Logger.log('캘린더 보호 실패: ' + e); }
-}
-function buildCalendarLayout(sh, curMonth) {
-  const D = "'" + CAL_DATA_TAB + "'";
-  sh.clear();
-  if (sh.getMaxColumns() < 9) sh.insertColumnsAfter(sh.getMaxColumns(), 9 - sh.getMaxColumns());
-  if (sh.getMaxRows() < 12) sh.insertRowsAfter(sh.getMaxRows(), 12 - sh.getMaxRows());
-  sh.getRange('A2').setValue('시험장비 ▶');
-  sh.getRange('B2').setValue('배광 1호');
-  sh.getRange('D2').setValue('월 ▶');
-  sh.getRange('E2').setNumberFormat('@').setValue(curMonth); // 글자로(날짜로 바뀌지 않게)
-  sh.getRange('F2').setValue('※ 노란 칸에서 장비와 월을 고르세요(같은 시트를 여럿이 보면 마지막에 고른 값으로 함께 바뀝니다)');
-  // 계산용(I열, 숨김): I1 = 그 달 1일, I2 = 달력 첫 칸(일요일)
-  sh.getRange('I1').setFormula('=DATEVALUE($E$2&"-01")');
-  sh.getRange('I2').setFormula('=$I$1-WEEKDAY($I$1,1)+1');
-  sh.getRange('A3').setFormula('=$B$2&"  ·  "&TEXT($I$1,"yyyy년 m월")');
-  const dows = ['일', '월', '화', '수', '목', '금', '토'];
-  sh.getRange(4, 1, 1, 7).setValues([dows]);
-  const f = [];
-  for (let w = 0; w < 6; w++) {
-    const row = [];
-    for (let c = 0; c < 7; c++) {
-      const k = w * 7 + c;
-      const d = '($I$2+' + k + ')'; // 실제 구글 시트에서 검증한 형태(닫힌 범위 2~10000행)
-      const R = function (c) { return D + '!$' + c + '$2:$' + c + '$10000'; };
-      row.push('=IF(MONTH(' + d + ')<>MONTH($I$1),"",DAY(' + d + ')&IFERROR(CHAR(10)&TEXTJOIN(CHAR(10),TRUE,FILTER(' + R('D') + ','
-        + R('A') + '<=' + d + ',' + R('B') + '>=' + d + ',((' + R('C') + '=$B$2)+(' + R('C') + '="*"))>0)),""))');
-    }
-    f.push(row);
-  }
-  const grid = sh.getRange(5, 1, 6, 7);
-  grid.setFormulas(f).setVerticalAlignment('top').setWrap(true).setFontSize(9);
-  sh.getRange(1, 1, 12, 9).setFontFamily(EXPORT_FONT);
-  sh.getRange('A1').setFontSize(14).setFontWeight('bold');
-  sh.getRange('A3').setFontSize(12).setFontWeight('bold');
-  sh.getRange('A2:F2').setFontWeight('bold');
-  sh.getRange('B2').setBackground('#fef08a'); sh.getRange('E2').setBackground('#fef08a');
-  sh.getRange('F2').setFontColor('#64748b').setFontWeight('normal');
-  const head = sh.getRange(4, 1, 1, 7);
-  head.setBackground('#e2e8f0').setFontWeight('bold').setHorizontalAlignment('center');
-  sh.getRange('A4').setFontColor('#e11d48'); sh.getRange('G4').setFontColor('#2563eb');
-  for (let c = 1; c <= 7; c++) sh.setColumnWidth(c, 190);
-  sh.setRowHeightsForced(5, 6, 130);
-  grid.setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
-  sh.hideColumns(9);
-  sh.setFrozenRows(4);
-  // 조건부 서식: 달 밖 칸 회색 · 휴일 장미색 · 일요일 날짜 빨강
-  const rules = [
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=A5=""').setBackground('#f1f5f9').setRanges([grid]).build(),
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=REGEXMATCH(A5,"🎌")').setBackground('#ffe4e6').setRanges([grid]).build()
-  ];
-  sh.setConditionalFormatRules(rules);
+  sh.getRange(3, 1, R - 2, W).setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+  sh.getRange(3, C0 + 1, R - 2, 1).setBorder(null, true, null, null, null, null, '#475569', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+  sh.getRange(3, todayCol + 1, R - 2, 1).setBorder(null, true, null, true, null, null, '#dc2626', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+  sh.setFrozenRows(HEAD); sh.setFrozenColumns(1);
+  sh.setColumnWidth(1, 110);
+  sh.setColumnWidths(2, 5, 70); sh.setColumnWidth(7, 140); sh.setColumnWidth(8, 90);
+  sh.setColumnWidths(C0 + 1, M, 62);
+  commitStaged(sh, target, R, W, function (t) { if (R > HEAD && rows.length) t.setRowHeightsForced(HEAD + 1, R - HEAD, 40); });
+  if (target.getIndex() !== 1) { ess.setActiveSheet(target); ess.moveActiveSheet(1); }
+  protectExportSheet(target);
 }
 
 // V6.2: 출력 탭 보호(나만 편집) — 스크립트를 실행하는 소유자만 편집 가능
@@ -4310,8 +4161,8 @@ function exportDirty(deadline) {
   try { writeTabIndex(ess); } catch (eTi) { Logger.log('탭목록 갱신 실패: ' + eTi); } // V8.7
   if (dirty.LIST && Date.now() < deadline + 30000) {
     renderListTab(ess, data, ctx);
-    try { renderCalendarTab(ess, data, allowed, ctx); } catch (eCal) { Logger.log('캘린더 탭 갱신 실패: ' + eCal); } // V6.3
-    try { renderGanttTab(ess, data); } catch (eG) { Logger.log('간트차트 탭 갱신 실패: ' + eG); } // V8.0
+    try { removeOldExportTabs(ess); } catch (eOld) { Logger.log('옛 탭 정리 실패: ' + eOld); } // V9.16: 간트차트·장비별 캘린더 삭제
+    try { renderVehicleDevTab(ess, data); } catch (eVd) { Logger.log('신차개발일정표 탭 갱신 실패: ' + eVd); } // V9.16
     try { renderSeqTab(ess, data); } catch (eSq) { Logger.log('연계시험 탭 갱신 실패: ' + eSq); } // V9.3
     try { renderUnplacedTab(ess, data, ctx); } catch (eUn) { Logger.log('미반영 기록 탭 갱신 실패: ' + eUn); } // V6.4
     doneKeys.push('LIST');
