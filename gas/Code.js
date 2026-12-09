@@ -1,7 +1,12 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.20
+ * VERSION: V9.21
+ * - [버그수정] 시험자 이름이 출력시트에서 계속 안 보이던 경우 2가지
+ *   ① 전달에 시작해 이번 달로 넘어온 시험 — 이번 달 탭에 시험자 칸이 없었음 → 탭마다 그 시험이 처음 보이는 날 칸에 표시
+ *      (전달 탭·이번 달 탭 칸은 같은 기록을 함께 씀: 기록 날짜는 시험 시작일로 통일)
+ *   ② 이름을 고른 뒤 일정 날짜가 바뀐 시험 — 예전 날짜 기록을 새 칸으로 옮겨 표시
+ * [V9.20]
  * - [버그수정] V9.19에서 2일 이상 시험의 종료일 시험자 칸을 없애며, 종료일(또는 시작일 외 날짜)에만 골라 둔 이름이 안 보이던 문제
  *   → 다시 출력할 때 그 이름을 시작일 칸으로 옮겨 표시(시작일에 이미 이름이 있으면 시작일 값 우선), 나머지 날짜 기록은 정리
  * [V9.19]
@@ -3551,12 +3556,14 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
           if (!ctx.records[o.id + '|' + endKey]) { ctx.records[o.id + '|' + endKey] = { id: o.id, date: endKey, eq: eq[1] + ' ' + eq[2], title: o.title, value: '완료', updatedAt: new Date().toISOString(), autoDone: true }; ctx.changed = true; }
         }
       }
-      // V9.20: 2일 이상 시험 — 시작일 외 날짜에 골라 둔 시험자를 시작일 칸으로 모음(시작일 값 우선)
-      if (multi && ctx && o.start >= first && !isExportMaintenance(o)) {
-        const sk = TESTER_KEY + o.id + '|' + Utilities.formatDate(o.start, tz, 'yyyy-MM-dd'), pre = TESTER_KEY + o.id + '|';
+      // V9.21: 시험자 기록은 시험마다 1개(날짜 = 시험 시작일). 다른 날짜(옛 종료일 칸·일정 이동 전 날짜)에 남은 기록은 시작일로 모음(시작일 값 우선)
+      const testerSK = Utilities.formatDate(o.start, tz, 'yyyy-MM-dd');
+      const testerFirstDK = Utilities.formatDate(new Date(Math.max(o.start, first)), tz, 'yyyy-MM-dd'); // 이 탭에서 처음 보이는 날
+      if (ctx && !o.virtual && !isExportMaintenance(o)) {
+        const sk = TESTER_KEY + o.id + '|' + testerSK, pre = TESTER_KEY + o.id + '|';
         const others = Object.keys(ctx.records).filter(function (k) { return k.indexOf(pre) === 0 && k !== sk; }).sort();
         if (others.length) {
-          if (!ctx.records[sk]) { const r0 = ctx.records[others[0]]; ctx.records[sk] = { id: r0.id, date: sk.slice(pre.length), eq: r0.eq, title: r0.title, value: r0.value, updatedAt: r0.updatedAt }; }
+          if (!ctx.records[sk]) { const r0 = ctx.records[others[0]]; ctx.records[sk] = { id: r0.id, date: testerSK, eq: r0.eq, title: r0.title, value: r0.value, updatedAt: r0.updatedAt }; }
           others.forEach(function (k) { delete ctx.records[k]; });
           ctx.changed = true;
         }
@@ -3586,12 +3593,12 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
           values[rowIdx][col + 1] = rec ? rec.value : auto;
           ctx.newMap.push([tabName, rowIdx + 1, col + 2, o.id, dk, eq[1] + ' ' + eq[2], o.title, rec ? '' : auto]);
           ctx.placeable[o.id + '|' + dk] = 1;
-          // V9.17: 시험자 칸 — 1일 시험은 매일, 2일 이상은 시작일만(V9.19)(고장/보수 제외)
-          if (!isExportMaintenance(o) && (!multi || dk === Utilities.formatDate(o.start, tz, 'yyyy-MM-dd'))) {
-            const wrec = ctx.records[TESTER_KEY + o.id + '|' + dk];
+          // V9.17: 시험자 칸 — 1일 시험은 그날, 2일 이상은 이 탭에서 처음 보이는 날(V9.19 · V9.21)(고장/보수 제외)
+          if (!isExportMaintenance(o) && dk === testerFirstDK) {
+            const wrec = ctx.records[TESTER_KEY + o.id + '|' + testerSK];
             values[rowIdx][col + 2] = wrec ? wrec.value : '';
             (dvKind[rowIdx] = dvKind[rowIdx] || {})[col + 2] = exportTesterList(o.eqId) === TESTERS_MEASURE ? 'wm' : 'wd';
-            ctx.newMap.push([tabName, rowIdx + 1, col + 3, TESTER_KEY + o.id, dk, eq[1] + ' ' + eq[2], o.title, '']);
+            ctx.newMap.push([tabName, rowIdx + 1, col + 3, TESTER_KEY + o.id, testerSK, eq[1] + ' ' + eq[2], o.title, wrec ? wrec.value : '']); // 기록 날짜 = 시작일 · 마지막 칸 = 그릴 때 넣은 값
           }
         }
       }
@@ -3771,6 +3778,12 @@ function harvestFieldTab(ess, tabName, ctx) {
     if (v === FIELD_MID_MARK) v = ''; // V9.12: 중간 칸 자동 '▶'는 현장 기록 아님
     const old = ctx.records[key];
     const auto = String(m[7] || '');
+    if (String(m[3]).indexOf(TESTER_KEY) === 0) { // V9.21: 시험자 칸 — 그릴 때 넣은 값에서 바뀐 경우만 기록(같은 시험이 두 탭에 있어도 안 바꾼 쪽이 덮어쓰지 않게)
+      if (v === auto) return;
+      if (v) { if (!old || old.value !== v) { ctx.records[key] = { id: String(m[3]), date: String(m[4]), eq: String(m[5]), title: String(m[6]), value: v, updatedAt: now }; ctx.changed = true; } }
+      else if (old) { delete ctx.records[key]; ctx.changed = true; }
+      return;
+    }
     if (auto && !old && (v === auto || v === '')) return; // V7.4: 웹앱 자동 표시 값 그대로(또는 지움) → 현장 기록 아님
     if (v) {
       if (!old || old.value !== v) { ctx.records[key] = { id: String(m[3]), date: String(m[4]), eq: String(m[5]), title: String(m[6]), value: v, updatedAt: now }; ctx.changed = true; }
