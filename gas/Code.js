@@ -1,7 +1,10 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.17
+ * VERSION: V9.18
+ * - [기능추가] 👷 시험자 웹앱 표시(웹앱 V9.92) — 출력시트 시험자 칸 기록을 일정별로 모아 새 시트 'Testers'(id·tester·updatedAt)에 저장
+ *   · 현장 기록을 읽을 때마다(5분 주기·출력·📥 가져오기) 내용이 바뀐 경우에만 다시 씀 · readAll()이 일정마다 tester(이름, 날짜순·중복 제외)
+ * [V9.17]
  * - [출력] 월별 탭 날짜마다 '시험자' 칸 추가(상세내용 | 진행결과 | 시험자) — 드롭다운으로 누가 시험했는지 선택
  *   · 스캐너·CMM: 이창민, 정승혁 / 나머지 장비: 견현우, 김종진, 김종필, 김창희, 유창욱, 최새한, 한수영, 함현규
  *   · 1일 시험은 매일, 2일 이상 시험은 시작일·종료일 칸에만(중간·주말 칸 없음) · 고장/보수·💧 방치 표시는 제외
@@ -621,6 +624,7 @@ const SHEET_BEAM_HOURS = 'MasterHours'; // V1.30.0: 배광UNIT 마스터 일정�
 const SHEET_RESCHEDULE = 'MasterReschedule'; // V1.31.0: 미입고 마스터 일정의 "재일정 수립됨" 표시 — 안정 키 저장소
 const SHEET_SHIFT = 'MasterShift'; // V1.32.0: 배광UNIT 마스터 일정의 "주간/야간 수동 지정" — 안정 키 저장소
 const SHEET_ARRIVAL = 'MasterArrival'; // V1.37.5: 원본 일정 '입고완료' 표시 — 안정 키 저장소
+const SHEET_TESTERS = 'Testers'; // V9.18: 👷 시험자(출력시트 현장 기록 요약)
 const SHEET_JUDGMENTS = 'Judgments'; // V9.15: 시험결과 판정(OK/NG/조건부OK/보류)
 const JUDGMENT_VALUES = { 'OK': 1, 'NG': 1, '조건부OK': 1, '보류': 1 };
 const SHEET_REVIEWS = 'MasterReviews'; // V1.36.0: 마스터 일정 결과 리뷰 — 안정 키('장비+원본 셀 내용') 저장소
@@ -847,6 +851,34 @@ function judgmentsSheet() {
 }
 function judgmentKeyOf(s) {
   return (String(s.id).indexOf('master_') === 0) ? ('master:' + buildProtectionKey(s.eqId, s.rawContent)) : ('app:' + s.id);
+}
+function readTesters() { // V9.18: 일정 id → '이창민, 정승혁'
+  const map = {};
+  try {
+    const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_TESTERS);
+    if (sh && sh.getLastRow() >= 2) sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (r) { if (r[0] !== '' && r[1]) map[String(r[0])] = String(r[1]); });
+  } catch (e) {}
+  return map;
+}
+function syncTestersSheet(ctx) { // V9.18: _현장기록의 시험자(w|id|날짜) → 일정별 이름 목록, 바뀌었을 때만 저장
+  try {
+    const by = {};
+    Object.keys(ctx.records).sort().forEach(function (k) {
+      if (k.indexOf(TESTER_KEY) !== 0) return;
+      const r = ctx.records[k], id = String(r.id).slice(TESTER_KEY.length), v = String(r.value || '').trim();
+      if (!id || !v) return;
+      const l = (by[id] = by[id] || []);
+      if (l.indexOf(v) < 0) l.push(v);
+    });
+    const rows = Object.keys(by).sort().map(function (id) { return [id, by[id].join(', ')]; });
+    const sig = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(rows), Utilities.Charset.UTF_8));
+    const p = PropertiesService.getScriptProperties();
+    if (p.getProperty('TESTERS_SIG') === sig && getSS().getSheetByName(SHEET_TESTERS)) return;
+    const sh = getOrCreateSheet(SHEET_TESTERS, ['id', 'tester', 'updatedAt']);
+    const now = new Date().toISOString();
+    writeTable(sh, ['id', 'tester', 'updatedAt'], rows.map(function (r) { return [r[0], r[1], now]; }));
+    p.setProperty('TESTERS_SIG', sig);
+  } catch (e) { Logger.log('시험자 요약 저장 실패: ' + e); }
 }
 function readJudgments() {
   const map = {};
@@ -1117,6 +1149,7 @@ function readAll() {
   const sequences = readSequences();
   tmark('sequences');
   const judgments = readJudgments(); // V9.15
+  const testers = readTesters(); // V9.18
   const memberIndex = {}; // memberKey -> { groupId, order }
   sequences.forEach(function (g) {
     g.members.forEach(function (m) { memberIndex[m.memberKey] = { groupId: g.groupId, order: m.order }; });
@@ -1133,6 +1166,7 @@ function readAll() {
     s.judgmentReason = jd ? String(jd.reason || '') : '';
     s.judgmentBy = jd ? String(jd.updatedBy || '') : '';
     s.judgmentAt = jd ? String(jd.updatedAt || '') : '';
+    s.tester = testers[String(s.id)] || ''; // V9.18: 👷 시험자
   });
   const requests = sheetToObjects(requestsSheet());
   tmark('requests');
@@ -3775,6 +3809,7 @@ function saveFieldCtx(ess, ctx) {
   // 다음 회차를 위해 최신 위치표로 교체
   ctx.mapByTab = {}; mapRows.forEach(function (r) { (ctx.mapByTab[String(r[0])] = ctx.mapByTab[String(r[0])] || []).push(r); });
   ctx.newMap = []; ctx.renderedTabs = {};
+  syncTestersSheet(ctx); // V9.18
 }
 function writeTable(sh, header, rows) {
   sh.clearContents();
