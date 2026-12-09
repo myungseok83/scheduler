@@ -1,7 +1,13 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.16
+ * VERSION: V9.17
+ * - [출력] 월별 탭 날짜마다 '시험자' 칸 추가(상세내용 | 진행결과 | 시험자) — 드롭다운으로 누가 시험했는지 선택
+ *   · 스캐너·CMM: 이창민, 정승혁 / 나머지 장비: 견현우, 김종진, 김종필, 김창희, 유창욱, 최새한, 한수영, 함현규
+ *   · 1일 시험은 매일, 2일 이상 시험은 시작일·종료일 칸에만(중간·주말 칸 없음) · 고장/보수·💧 방치 표시는 제외
+ *   · 선택값은 '_현장기록'에 'w|일정id|날짜'로 보관 → 다시 출력해도 유지, 📥 현장 결과 가져오기에 tester로 함께 전달
+ *   · 예전(2칸) 배치 탭도 머리글로 구분해 그대로 읽음
+ * [V9.16]
  * - [출력] 출력시트에서 '📊 간트차트'·'📅 장비별 캘린더'(+숨김 '_캘린더데이터') 탭 삭제 → '🚗 신차개발일정표' 탭(맨 앞) 추가
  *   · 웹앱 대시보드 '🚗 차종별 개발현황'(vehicle_dev_config) 내용을 그대로 표시 — 별도 입력 없음, 웹앱 변경 없음
  *   · 차종 | 1~5단계(단계명·일자) | 현재 구간 | 다음 단계 D-day(14일 이내 색 강조) | 월별 진행표(단계 달 진한 색, 사이 기간 연한 색, 이번 달 빨간 테두리)
@@ -3097,6 +3103,13 @@ const EXPORT_ROW_HEIGHT = 16;     // V7.3: 장비 일정 행 높이(px) — 1줄
 const EXPORT_FONT = 'Noto Sans KR';  // V5.9
 const EXPORT_COL_A_WIDTH = 200;      // V5.9: 시험장비 열 너비(px)
 const EXPORT_RESULT_WIDTH = 62;      // V6.4: 진행결과 칸 너비(px)
+// V9.17: 날짜당 3칸(상세내용 | 진행결과 | 시험자)
+const EXPORT_STRIDE = 3;
+const EXPORT_TESTER_WIDTH = 62;      // 시험자 칸 너비(px)
+const TESTERS_MEASURE = ['이창민', '정승혁']; // 스캐너·CMM
+const TESTERS_DEFAULT = ['견현우', '김종진', '김종필', '김창희', '유창욱', '최새한', '한수영', '함현규'];
+function exportTesterList(eqId) { return /^(scan_|cmm_)/.test(String(eqId)) ? TESTERS_MEASURE : TESTERS_DEFAULT; }
+const TESTER_KEY = 'w|'; // _현장기록 키 머리(w|일정id|날짜)
 // V6.4: 현장 진행여부 — 값 / 배경 / 글자색 / 캘린더 표시
 const FIELD_STATUSES = ['샘플입고', '진행', '완료', '미입고', '지연'];
 const FIELD_STYLE = {
@@ -3397,7 +3410,7 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
   const first = new Date(y, mo, 1), last = new Date(y, mo + 1, 0);
   const days = last.getDate();
   const tabName = y + '년 ' + (mo + 1) + '월';
-  const W = 3 + days * 2;
+  const W = 3 + days * EXPORT_STRIDE;
   const DOW = ['일', '월', '화', '수', '목', '금', '토'];
   const inMonth = function (o) { return o.end >= first && o.start <= last; };
   const tz = Session.getScriptTimeZone();
@@ -3418,19 +3431,19 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
   h1[0] = '시험장비'; h1[1] = '장비번호'; h1[2] = '순번';
   for (let c = 0; c < 3; c++) { hb1[c] = '#e2e8f0'; hb2[c] = '#e2e8f0'; }
   for (let i = 0; i < days; i++) {
-    const d = new Date(y, mo, i + 1), col = 3 + i * 2;
+    const d = new Date(y, mo, i + 1), col = 3 + i * EXPORT_STRIDE;
     h1[col] = (mo + 1) + '/' + (i + 1) + '(' + DOW[d.getDay()] + ')';
-    h2[col] = '상세내용'; h2[col + 1] = '진행결과';
+    h2[col] = '상세내용'; h2[col + 1] = '진행결과'; h2[col + 2] = '시험자';
     const isHol = holidaySet[Utilities.formatDate(d, tz, 'yyyy-MM-dd')];
     const color = isHol || d.getDay() === 0 ? '#fecdd3' : d.getDay() === 6 ? '#dbeafe' : '#e2e8f0';
-    hb1[col] = hb1[col + 1] = hb2[col] = hb2[col + 1] = color;
+    hb1[col] = hb1[col + 1] = hb1[col + 2] = hb2[col] = hb2[col + 1] = hb2[col + 2] = color;
   }
   push(h1, hb1); push(h2, hb2);
 
   const dayFill = function (row, bgRow, list, color) {
     list.filter(inMonth).forEach(function (o) {
       for (let d = new Date(Math.max(o.start, first)); d <= o.end && d <= last; d.setDate(d.getDate() + 1)) {
-        const col = 3 + (d.getDate() - 1) * 2;
+        const col = 3 + (d.getDate() - 1) * EXPORT_STRIDE;
         row[col] = row[col] ? row[col] + '\n' + o._label : o._label;
         bgRow[col] = (typeof color === 'function') ? color(o) : color;
       }
@@ -3446,11 +3459,11 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
   const attRowNo = values.length + 1;
   if (ctx) ctx.newMap.push([tabName, attRowNo, 0, '__att__', '', '', '']);
   for (let i = 0; i < days; i++) {
-    const col = 3 + i * 2;
+    const col = 3 + i * EXPORT_STRIDE;
     const dk = Utilities.formatDate(new Date(y, mo, i + 1), tz, 'yyyy-MM-dd');
     const rec = ctx && ctx.records['att|' + dk];
     fa[col] = rec ? rec.value : '';
-    fab[col] = fab[col + 1] = '#ecfdf5';
+    fab[col] = fab[col + 1] = fab[col + 2] = '#ecfdf5';
   }
   fab[0] = fab[1] = fab[2] = '#ecfdf5';
   push(fa, fab);
@@ -3484,8 +3497,8 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
       const st = exportItemStyle(o); // V8.1: 시험마다 다른 색
       const rowIdx = startRow + o._lane, color = st[0], font = st[1];
       const firstD = new Date(Math.max(o.start, first));
-      startCells.push(sheetA1(rowIdx + 1, 3 + (firstD.getDate() - 1) * 2 + 1)); // 시작 칸 왼쪽 굵은 선
-      if (o.seq) { const lastD = new Date(Math.min(o.end, last)); seqRanges.push({ a1: sheetA1(rowIdx + 1, 3 + (firstD.getDate() - 1) * 2 + 1) + ':' + sheetA1(rowIdx + 1, 3 + (lastD.getDate() - 1) * 2 + 2), no: o.seqInfo.no }); } // V9.3 / V9.7: 그룹 색
+      startCells.push(sheetA1(rowIdx + 1, 3 + (firstD.getDate() - 1) * EXPORT_STRIDE + 1)); // 시작 칸 왼쪽 굵은 선
+      if (o.seq) { const lastD = new Date(Math.min(o.end, last)); seqRanges.push({ a1: sheetA1(rowIdx + 1, 3 + (firstD.getDate() - 1) * EXPORT_STRIDE + 1) + ':' + sheetA1(rowIdx + 1, 3 + (lastD.getDate() - 1) * EXPORT_STRIDE + EXPORT_STRIDE), no: o.seqInfo.no }); } // V9.3 / V9.7: 그룹 색
       const text = exportDelayPrefix(o) + (o.night ? '🌙 ' : '') + (o.prot ? '🛡️ ' : '') + o.text; // V7.2: [미입고] 등
       const seqPos = o.seq ? text.indexOf(o.seq) : -1; // V9.7: 순번 굵게
       const multi = o.dur > 1 && !o.virtual && !isExportMaintenance(o); // V9.12: 2일 이상 시험
@@ -3499,11 +3512,12 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
         }
       }
       for (let d = new Date(Math.max(o.start, first)); d <= o.end && d <= last; d.setDate(d.getDate() + 1)) {
-        const col = 3 + (d.getDate() - 1) * 2;
+        const col = 3 + (d.getDate() - 1) * EXPORT_STRIDE;
         values[rowIdx][col] = text; bgs[rowIdx][col] = color; fcs[rowIdx][col] = font;
         notes[rowIdx][col] = text + exportJudgeNote(o); // V6.8 · V9.15: 판정 사유
         if (seqPos >= 0) (seqRich[rowIdx] = seqRich[rowIdx] || {})[col] = [seqPos, seqPos + o.seq.length];
         bgs[rowIdx][col + 1] = color; fcs[rowIdx][col + 1] = font;
+        bgs[rowIdx][col + 2] = color; fcs[rowIdx][col + 2] = font; // V9.17: 시험자 칸
         if (!o.virtual && ctx) { // V6.4: 현장 기록 칸(💧 방치 표시는 제외)
           const dk = Utilities.formatDate(d, tz, 'yyyy-MM-dd');
           const rec = ctx.records[o.id + '|' + dk];
@@ -3522,6 +3536,13 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
           values[rowIdx][col + 1] = rec ? rec.value : auto;
           ctx.newMap.push([tabName, rowIdx + 1, col + 2, o.id, dk, eq[1] + ' ' + eq[2], o.title, rec ? '' : auto]);
           ctx.placeable[o.id + '|' + dk] = 1;
+          // V9.17: 시험자 칸 — 1일 시험은 매일, 2일 이상은 시작·종료일만(고장/보수 제외)
+          if (!isExportMaintenance(o) && (!multi || dk === Utilities.formatDate(o.start, tz, 'yyyy-MM-dd') || dk === endKey)) {
+            const wrec = ctx.records[TESTER_KEY + o.id + '|' + dk];
+            values[rowIdx][col + 2] = wrec ? wrec.value : '';
+            (dvKind[rowIdx] = dvKind[rowIdx] || {})[col + 2] = exportTesterList(o.eqId) === TESTERS_MEASURE ? 'wm' : 'wd';
+            ctx.newMap.push([tabName, rowIdx + 1, col + 3, TESTER_KEY + o.id, dk, eq[1] + ' ' + eq[2], o.title, '']);
+          }
         }
       }
     });
@@ -3578,7 +3599,7 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
   sh.setFrozenRows(5); sh.setFrozenColumns(3);
   // V5.6: 열 너비는 매번 열마다 지정(계획내용 D·F·H… = EXPORT_CONTENT_WIDTH, 진행결과 = 52px)
   sh.setColumnWidth(1, EXPORT_COL_A_WIDTH); sh.setColumnWidth(2, 50); sh.setColumnWidth(3, 36);
-  for (let i = 0; i < days; i++) { sh.setColumnWidth(4 + i * 2, EXPORT_CONTENT_WIDTH); sh.setColumnWidth(5 + i * 2, EXPORT_RESULT_WIDTH); }
+  for (let i = 0; i < days; i++) { sh.setColumnWidth(4 + i * EXPORT_STRIDE, EXPORT_CONTENT_WIDTH); sh.setColumnWidth(5 + i * EXPORT_STRIDE, EXPORT_RESULT_WIDTH); sh.setColumnWidth(6 + i * EXPORT_STRIDE, EXPORT_TESTER_WIDTH); }
   sh.getRange(4, 1, R - 3, W).setBorder(true, true, true, true, true, false, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
   groupBottoms.forEach(function (rb) { sh.getRange(rb, 1, 1, W).setBorder(null, null, true, null, null, null, '#475569', SpreadsheetApp.BorderStyle.SOLID_MEDIUM); });
   sh.getRange(7, 1, 1, W).setBorder(null, null, true, null, null, null, '#475569', SpreadsheetApp.BorderStyle.SOLID_MEDIUM); // V7.8: 근태 줄 아래 굵은 구분선
@@ -3591,8 +3612,9 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
   // V6.4: 진행결과 칸(장비 행) — 드롭다운 · 값별 색 · 보호 해제
   const firstEqRow = 8, nEq = R - firstEqRow + 1; // V6.7: 7행 = 근태(현장 입력)
   const resultRanges = [];
+  const testerRanges = []; // V9.17: 시험자 칸(보호 해제)
   const attOpen = [];
-  for (let i = 0; i < days; i++) attOpen.push(sh.getRange(7, 4 + i * 2, 1, 2)); // 근태 날짜 칸 열어 둠
+  for (let i = 0; i < days; i++) attOpen.push(sh.getRange(7, 4 + i * EXPORT_STRIDE, 1, EXPORT_STRIDE)); // 근태 날짜 칸 열어 둠
   sh.getRange(7, 1, 1, 3).merge();
   sh.getRange(7, 4, 1, W - 3).setFontColor('#065f46').setHorizontalAlignment('left');
   if (nEq > 0) {
@@ -3603,19 +3625,24 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
       one: mkRule(FIELD_STATUSES, '현장 진행여부를 고르세요'),
       start: mkRule(FIELD_START_STATUSES, '시작일: 투입 여부(샘플입고·진행·미입고)를 고르세요'),
       end: mkRule(FIELD_END_STATUSES, '종료일: 완료 여부를 고르세요 (주말·휴일에 끝나면 다음 근무일에 자동 완료)'),
-      mid: mkRule(FIELD_MID_STATUSES, '중간·주말: 체크 불필요(▶). 문제가 생겼을 때만 지연을 고르세요')
+      mid: mkRule(FIELD_MID_STATUSES, '중간·주말: 체크 불필요(▶). 문제가 생겼을 때만 지연을 고르세요'),
+      wm: mkRule(TESTERS_MEASURE, '시험자를 고르세요'), // V9.17: 스캐너·CMM
+      wd: mkRule(TESTERS_DEFAULT, '시험자를 고르세요')
     };
     const dv = [];
-    for (let r = 0; r < nEq; r++) { const row = [], kr = dvKind[firstEqRow - 1 + r] || {}; for (let c = 0; c < W; c++) row.push(c >= 3 && (c - 3) % 2 === 1 ? rules[kr[c] || 'one'] : null); dv.push(row); }
+    for (let r = 0; r < nEq; r++) { const row = [], kr = dvKind[firstEqRow - 1 + r] || {}; for (let c = 0; c < W; c++) row.push(c >= 3 && (c - 3) % EXPORT_STRIDE === 1 ? rules[kr[c] || 'one'] : (c >= 3 && (c - 3) % EXPORT_STRIDE === 2 && kr[c] ? rules[kr[c]] : null)); dv.push(row); }
     body.setDataValidations(dv);
-    for (let i = 0; i < days; i++) resultRanges.push(sh.getRange(firstEqRow, 5 + i * 2, nEq, 1));
+    for (let i = 0; i < days; i++) resultRanges.push(sh.getRange(firstEqRow, 5 + i * EXPORT_STRIDE, nEq, 1));
+    for (let i = 0; i < days; i++) testerRanges.push(sh.getRange(firstEqRow, 6 + i * EXPORT_STRIDE, nEq, 1)); // V9.17
     sh.getRange(6, 4, R - 5, W - 3).setHorizontalAlignment('left'); // V6.5: 계획 칸 왼쪽 정렬
     sh.getRangeList(resultRanges.map(function (rg) { return rg.getA1Notation(); }))
       .setHorizontalAlignment('center').setVerticalAlignment('middle'); // 진행결과 칸만 가운데
+    sh.getRangeList(testerRanges.map(function (rg) { return rg.getA1Notation(); }))
+      .setHorizontalAlignment('center').setVerticalAlignment('middle'); // V9.17: 시험자 칸도 가운데
     sh.setConditionalFormatRules(fieldStatusRules(resultRanges));
   }
   // V8.7: 오늘 하이라이트(조건부 서식 — 날짜가 바뀌면 자동) + 오늘 열 빨간 테두리 + 📍 오늘로 이동 링크
-  const dayExpr = function (a1) { return 'DATE(' + y + ',' + (mo + 1) + ',INT((COLUMN(' + a1 + ')-4)/2)+1)=TODAY()'; };
+  const dayExpr = function (a1) { return 'DATE(' + y + ',' + (mo + 1) + ',INT((COLUMN(' + a1 + ')-4)/' + EXPORT_STRIDE + ')+1)=TODAY()'; };
   const cfr = sh.getConditionalFormatRules();
   cfr.push(SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=' + dayExpr('D4'))
     .setBackground('#f59e0b').setFontColor('#ffffff').setBold(true).setRanges([sh.getRange(4, 4, 2, W - 3)]).build());
@@ -3624,7 +3651,7 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
   sh.setConditionalFormatRules(cfr);
   const tnow = new Date();
   if (tnow.getFullYear() === y && tnow.getMonth() === mo)
-    sh.getRange(4, 4 + (tnow.getDate() - 1) * 2, R - 3, 2).setBorder(true, true, true, true, null, null, '#dc2626', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
+    sh.getRange(4, 4 + (tnow.getDate() - 1) * EXPORT_STRIDE, R - 3, EXPORT_STRIDE).setBorder(true, true, true, true, null, null, '#dc2626', SpreadsheetApp.BorderStyle.SOLID_MEDIUM);
   sh.getRange('A2').setFormula(todayLinkFormula()).setFontWeight('bold').setFontColor('#b45309').setFontSize(10);
   const dvRows = nEq > 0 ? sh.getRange(firstEqRow, 1, nEq, W).getDataValidations() : null;
   commitStaged(sh, target, R, W, function (t) { // V8.9: 한 번에 붙여넣기 + 줄 높이·드롭다운 확인
@@ -3632,13 +3659,13 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
     try { t.autoResizeRows(6, 2); } catch (e) {}
     if (dvRows) t.getRange(firstEqRow, 1, nEq, W).setDataValidations(dvRows);
   });
-  protectExportSheet(target, remapRanges(target, resultRanges.concat(attOpen))); // V6.2 (V6.4: 진행결과 칸 · V6.6: 근태(현장) 칸은 열어 둠)
+  protectExportSheet(target, remapRanges(target, resultRanges.concat(testerRanges, attOpen))); // V6.2 (V6.4: 진행결과 칸 · V6.6: 근태(현장) 칸은 열어 둠)
   return tabName;
 }
 // V8.7: 📍 오늘로 이동 — '_탭목록'(yyyy-mm → 탭 번호)에서 이번 달 탭을 찾아 오늘 칸으로
 const TAB_INDEX_TAB = '_탭목록';
 function todayLinkFormula() {
-  return '=IFERROR(HYPERLINK("#gid="&VLOOKUP(TEXT(TODAY(),"yyyy-mm"),\'' + TAB_INDEX_TAB + '\'!$A:$B,2,FALSE)&"&range="&ADDRESS(4,4+(DAY(TODAY())-1)*2,4),"📍 오늘로 이동"),"📍 이번 달 탭 없음")';
+  return '=IFERROR(HYPERLINK("#gid="&VLOOKUP(TEXT(TODAY(),"yyyy-mm"),\'' + TAB_INDEX_TAB + '\'!$A:$B,2,FALSE)&"&range="&ADDRESS(4,4+(DAY(TODAY())-1)*' + EXPORT_STRIDE + ',4),"📍 오늘로 이동"),"📍 이번 달 탭 없음")';
 }
 function writeTabIndex(ess) {
   const rows = [];
@@ -3685,6 +3712,7 @@ function harvestFieldTab(ess, tabName, ctx) {
   const vals = sh.getRange(1, 1, R, W).getValues();
   const now = new Date().toISOString();
   const mapped = {};
+  const SD = String(vals[4] && vals[4][5] || '') === '시험자' ? 3 : 2; // V9.17: 3칸 배치(F5='시험자') / 예전 2칸 배치
   (ctx.mapByTab[tabName] || []).forEach(function (m) {
     if (String(m[3]) === '__att__') return; // V6.7: 근태 줄 표시(아래에서 따로 읽음)
     const row = +m[1], col = +m[2], key = String(m[3]) + '|' + String(m[4]);
@@ -3706,10 +3734,12 @@ function harvestFieldTab(ess, tabName, ctx) {
   (ctx.mapByTab[tabName] || []).forEach(function (m) { if (String(m[3]) === '__att__') attRow = +m[1]; });
   if (!attRow) for (let r = 6; r <= Math.min(R, 12); r++) if (String(vals[r - 1][0]) === ATT_FIELD_LABEL_V66) { attRow = r; break; }
   if (attRow) {
-    for (let c = 4; c <= W; c += 2) {
-      const day = (c - 2) / 2;
+    for (let c = 4; c <= W; c += SD) {
+      const day = (c - 4) / SD + 1;
       const date = ym[1] + '-' + ('0' + ym[2]).slice(-2) + '-' + ('0' + day).slice(-2);
-      const parts = [String(vals[attRow - 1][c - 1] || '').trim(), c < W ? String(vals[attRow - 1][c] || '').trim() : ''].filter(String);
+      const parts = [];
+      for (let k = 0; k < SD && c + k <= W; k++) parts.push(String(vals[attRow - 1][c - 1 + k] || '').trim());
+      for (let k = parts.length - 1; k >= 0; k--) if (!parts[k]) parts.splice(k, 1);
       const v = parts.join('\n'), key = 'att|' + date, old = ctx.records[key];
       if (v) { if (!old || old.value !== v) { ctx.records[key] = { id: '', date: date, eq: '근태', title: '근태(현장)', value: v, updatedAt: now }; ctx.changed = true; } }
       else if (old) { delete ctx.records[key]; ctx.changed = true; }
@@ -3720,10 +3750,10 @@ function harvestFieldTab(ess, tabName, ctx) {
   for (let r = attRow ? attRow + 1 : 8; r <= R; r++) {
     if (vals[r - 1][0]) curEq = String(vals[r - 1][0]);
     if (vals[r - 1][1]) curNo = String(vals[r - 1][1]);
-    for (let c = 5; c <= W; c += 2) {
+    for (let c = 5; c <= W; c += SD) {
       const v = String(vals[r - 1][c - 1] || '').trim();
       if (!v || mapped[r + ',' + c]) continue;
-      const day = (c - 3) / 2;
+      const day = (c - 5) / SD + 1;
       const date = ym[1] + '-' + ('0' + ym[2]).slice(-2) + '-' + ('0' + day).slice(-2);
       const key = 'x|' + date + '|' + curEq + ' ' + curNo + '|' + r;
       if (!ctx.records[key] || ctx.records[key].value !== v) {
@@ -3783,8 +3813,8 @@ function renderUnplacedTab(ess, data, ctx) {
     let why = '';
     if (k.indexOf('att|') === 0) return; // V6.6: 현장 근태는 날짜 기준이라 항상 제자리
     if (k.indexOf('x|') === 0) why = '일정 없는 칸에 입력';
-    else if (!live[k]) why = '일정이 다른 날로 옮겨졌거나 삭제됨';
-    if (why) rows.push([k, r.date, r.eq, r.title, r.value, r.updatedAt ? Utilities.formatDate(new Date(r.updatedAt), tz, 'yyyy-MM-dd HH:mm') : '', why, false]);
+    else if (!live[k.indexOf(TESTER_KEY) === 0 ? k.slice(TESTER_KEY.length) : k]) why = '일정이 다른 날로 옮겨졌거나 삭제됨'; // V9.17: 시험자 기록
+    if (why) rows.push([k, r.date, r.eq, r.title + (k.indexOf(TESTER_KEY) === 0 ? ' (시험자)' : ''), r.value, r.updatedAt ? Utilities.formatDate(new Date(r.updatedAt), tz, 'yyyy-MM-dd HH:mm') : '', why, false]);
   });
   rows.sort(function (a, b) { return a[1] < b[1] ? -1 : 1; });
   if (!sh) {
@@ -3822,9 +3852,10 @@ function handleGetFieldResults(body) {
   if (ctx.changed) { saveFieldCtx(ess, ctx); addExportDirty(['LIST']); }
   const items = [];
   Object.keys(ctx.records).forEach(function (k) {
-    if (k.indexOf('att|') === 0) return;
+    if (k.indexOf('att|') === 0 || k.indexOf(TESTER_KEY) === 0) return; // V9.17: 시험자 기록은 tester로 따로
     const r = ctx.records[k];
-    items.push({ key: k, id: r.id, date: r.date, eq: r.eq, title: r.title, value: r.value, updatedAt: r.updatedAt });
+    const w = ctx.records[TESTER_KEY + k];
+    items.push({ key: k, id: r.id, date: r.date, eq: r.eq, title: r.title, value: r.value, updatedAt: r.updatedAt, tester: w ? w.value : '' });
   });
   return { status: 'success', items: items, at: now.toISOString() };
 }
@@ -4418,17 +4449,20 @@ function remapFieldRecordsToLocal(ess) {
   const rec2 = {};
   Object.keys(ctx.records).forEach(function (k) {
     const r = ctx.records[k];
-    if (String(r.id).indexOf('master_') !== 0) { rec2[k] = r; return; }
-    const nid = findNew(r.id, r.eq, r.title, r.date);
-    if (nid && nid !== r.id) { r.id = nid; rec2[nid + '|' + r.date] = r; changed++; }
+    const wp = String(r.id).indexOf(TESTER_KEY) === 0 ? TESTER_KEY : ''; // V9.17: 시험자 기록도 함께 이관
+    const rid = String(r.id).slice(wp.length);
+    if (rid.indexOf('master_') !== 0) { rec2[k] = r; return; }
+    const nid = findNew(rid, r.eq, r.title, r.date);
+    if (nid && nid !== rid) { r.id = wp + nid; rec2[wp + nid + '|' + r.date] = r; changed++; }
     else rec2[k] = r;
   });
   ctx.records = rec2;
   Object.keys(ctx.mapByTab).forEach(function (t) {
     ctx.mapByTab[t].forEach(function (m) {
-      if (String(m[3]).indexOf('master_') !== 0) return;
-      const nid = findNew(String(m[3]), String(m[5]), String(m[6]), String(m[4]));
-      if (nid && nid !== String(m[3])) m[3] = nid;
+      const wp = String(m[3]).indexOf(TESTER_KEY) === 0 ? TESTER_KEY : '', mid = String(m[3]).slice(wp.length);
+      if (mid.indexOf('master_') !== 0) return;
+      const nid = findNew(mid, String(m[5]), String(m[6]), String(m[4]));
+      if (nid && nid !== mid) m[3] = wp + nid;
     });
   });
   saveFieldCtx(ess, ctx);
