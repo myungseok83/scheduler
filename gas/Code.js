@@ -1,7 +1,10 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.19
+ * VERSION: V9.20
+ * - [버그수정] V9.19에서 2일 이상 시험의 종료일 시험자 칸을 없애며, 종료일(또는 시작일 외 날짜)에만 골라 둔 이름이 안 보이던 문제
+ *   → 다시 출력할 때 그 이름을 시작일 칸으로 옮겨 표시(시작일에 이미 이름이 있으면 시작일 값 우선), 나머지 날짜 기록은 정리
+ * [V9.19]
  * - [출력] 시험자 칸: 2일 이상 시험은 시작일(첫날) 칸에만 표시(종료일 칸 제외) — 1일 시험은 그대로 매일
  *   · 예전에 종료일 칸에 고른 이름은 기록에 남아 웹앱 시험자 표시에는 계속 포함
  * [V9.18]
@@ -3546,6 +3549,16 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
         const anyDelay = Object.keys(ctx.records).some(function (k) { return k.indexOf(o.id + '|') === 0 && ctx.records[k].value === '지연'; });
         if (today >= nw && !anyDelay) {
           if (!ctx.records[o.id + '|' + endKey]) { ctx.records[o.id + '|' + endKey] = { id: o.id, date: endKey, eq: eq[1] + ' ' + eq[2], title: o.title, value: '완료', updatedAt: new Date().toISOString(), autoDone: true }; ctx.changed = true; }
+        }
+      }
+      // V9.20: 2일 이상 시험 — 시작일 외 날짜에 골라 둔 시험자를 시작일 칸으로 모음(시작일 값 우선)
+      if (multi && ctx && o.start >= first && !isExportMaintenance(o)) {
+        const sk = TESTER_KEY + o.id + '|' + Utilities.formatDate(o.start, tz, 'yyyy-MM-dd'), pre = TESTER_KEY + o.id + '|';
+        const others = Object.keys(ctx.records).filter(function (k) { return k.indexOf(pre) === 0 && k !== sk; }).sort();
+        if (others.length) {
+          if (!ctx.records[sk]) { const r0 = ctx.records[others[0]]; ctx.records[sk] = { id: r0.id, date: sk.slice(pre.length), eq: r0.eq, title: r0.title, value: r0.value, updatedAt: r0.updatedAt }; }
+          others.forEach(function (k) { delete ctx.records[k]; });
+          ctx.changed = true;
         }
       }
       for (let d = new Date(Math.max(o.start, first)); d <= o.end && d <= last; d.setDate(d.getDate() + 1)) {
