@@ -1,7 +1,11 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.21
+ * VERSION: V9.22
+ * - [출력] 시험자 칸: 2일 이상 시험도 시험 기간 매일 선택해서 입력(시험인원 요청) — '첫날만' 방식(V9.19~V9.21) 폐지
+ *   · 기록은 날짜마다 'w|일정id|날짜'로 따로 보관 · 웹앱 👷 시험자 표시는 기간 중 이름을 날짜순·중복 제외로 모아 보여줌
+ *   · 예전에 첫날 칸에 고른 이름은 그 날짜 칸에 그대로 유지
+ * [V9.21]
  * - [버그수정] 시험자 이름이 출력시트에서 계속 안 보이던 경우 2가지
  *   ① 전달에 시작해 이번 달로 넘어온 시험 — 이번 달 탭에 시험자 칸이 없었음 → 탭마다 그 시험이 처음 보이는 날 칸에 표시
  *      (전달 탭·이번 달 탭 칸은 같은 기록을 함께 씀: 기록 날짜는 시험 시작일로 통일)
@@ -3556,18 +3560,7 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
           if (!ctx.records[o.id + '|' + endKey]) { ctx.records[o.id + '|' + endKey] = { id: o.id, date: endKey, eq: eq[1] + ' ' + eq[2], title: o.title, value: '완료', updatedAt: new Date().toISOString(), autoDone: true }; ctx.changed = true; }
         }
       }
-      // V9.21: 시험자 기록은 시험마다 1개(날짜 = 시험 시작일). 다른 날짜(옛 종료일 칸·일정 이동 전 날짜)에 남은 기록은 시작일로 모음(시작일 값 우선)
-      const testerSK = Utilities.formatDate(o.start, tz, 'yyyy-MM-dd');
-      const testerFirstDK = Utilities.formatDate(new Date(Math.max(o.start, first)), tz, 'yyyy-MM-dd'); // 이 탭에서 처음 보이는 날
-      if (ctx && !o.virtual && !isExportMaintenance(o)) {
-        const sk = TESTER_KEY + o.id + '|' + testerSK, pre = TESTER_KEY + o.id + '|';
-        const others = Object.keys(ctx.records).filter(function (k) { return k.indexOf(pre) === 0 && k !== sk; }).sort();
-        if (others.length) {
-          if (!ctx.records[sk]) { const r0 = ctx.records[others[0]]; ctx.records[sk] = { id: r0.id, date: testerSK, eq: r0.eq, title: r0.title, value: r0.value, updatedAt: r0.updatedAt }; }
-          others.forEach(function (k) { delete ctx.records[k]; });
-          ctx.changed = true;
-        }
-      }
+      // V9.22: 시험자 기록은 날짜마다 1개(w|일정id|날짜) — 시험 기간 매일 선택(V9.19~V9.21의 '첫날만' 방식 폐지, 예전 첫날 기록은 그 날짜 칸에 그대로 표시)
       for (let d = new Date(Math.max(o.start, first)); d <= o.end && d <= last; d.setDate(d.getDate() + 1)) {
         const col = 3 + (d.getDate() - 1) * EXPORT_STRIDE;
         values[rowIdx][col] = text; bgs[rowIdx][col] = color; fcs[rowIdx][col] = font;
@@ -3593,12 +3586,12 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
           values[rowIdx][col + 1] = rec ? rec.value : auto;
           ctx.newMap.push([tabName, rowIdx + 1, col + 2, o.id, dk, eq[1] + ' ' + eq[2], o.title, rec ? '' : auto]);
           ctx.placeable[o.id + '|' + dk] = 1;
-          // V9.17: 시험자 칸 — 1일 시험은 그날, 2일 이상은 이 탭에서 처음 보이는 날(V9.19 · V9.21)(고장/보수 제외)
-          if (!isExportMaintenance(o) && dk === testerFirstDK) {
-            const wrec = ctx.records[TESTER_KEY + o.id + '|' + testerSK];
+          // V9.22: 시험자 칸 — 1일·2일 이상 모두 시험 기간 매일 선택(고장/보수 제외)
+          if (!isExportMaintenance(o)) {
+            const wrec = ctx.records[TESTER_KEY + o.id + '|' + dk];
             values[rowIdx][col + 2] = wrec ? wrec.value : '';
             (dvKind[rowIdx] = dvKind[rowIdx] || {})[col + 2] = exportTesterList(o.eqId) === TESTERS_MEASURE ? 'wm' : 'wd';
-            ctx.newMap.push([tabName, rowIdx + 1, col + 3, TESTER_KEY + o.id, testerSK, eq[1] + ' ' + eq[2], o.title, wrec ? wrec.value : '']); // 기록 날짜 = 시작일 · 마지막 칸 = 그릴 때 넣은 값
+            ctx.newMap.push([tabName, rowIdx + 1, col + 3, TESTER_KEY + o.id, dk, eq[1] + ' ' + eq[2], o.title, wrec ? wrec.value : '']); // 기록 날짜 = 그날 · 마지막 칸 = 그릴 때 넣은 값
           }
         }
       }
