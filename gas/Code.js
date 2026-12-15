@@ -1,7 +1,9 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.22
+ * VERSION: V9.23
+ * - [판정] 판정 값에 '종료' 추가(웹앱 V10.1) — 출력시트 제목 앞 [종료]
+ * [V9.22]
  * - [출력] 시험자 칸: 2일 이상 시험도 시험 기간 매일 선택해서 입력(시험인원 요청) — '첫날만' 방식(V9.19~V9.21) 폐지
  *   · 기록은 날짜마다 'w|일정id|날짜'로 따로 보관 · 웹앱 👷 시험자 표시는 기간 중 이름을 날짜순·중복 제외로 모아 보여줌
  *   · 예전에 첫날 칸에 고른 이름은 그 날짜 칸에 그대로 유지
@@ -641,7 +643,7 @@ const SHEET_SHIFT = 'MasterShift'; // V1.32.0: 배광UNIT 마스터 일정의 "�
 const SHEET_ARRIVAL = 'MasterArrival'; // V1.37.5: 원본 일정 '입고완료' 표시 — 안정 키 저장소
 const SHEET_TESTERS = 'Testers'; // V9.18: 👷 시험자(출력시트 현장 기록 요약)
 const SHEET_JUDGMENTS = 'Judgments'; // V9.15: 시험결과 판정(OK/NG/조건부OK/보류)
-const JUDGMENT_VALUES = { 'OK': 1, 'NG': 1, '조건부OK': 1, '보류': 1 };
+const JUDGMENT_VALUES = { 'OK': 1, 'NG': 1, '조건부OK': 1, '보류': 1, '종료': 1 }; // V9.23: 종료 추가
 const SHEET_REVIEWS = 'MasterReviews'; // V1.36.0: 마스터 일정 결과 리뷰 — 안정 키('장비+원본 셀 내용') 저장소
 const SHEET_SEQ_GROUPS = 'SequenceGroups'; // V1.33.0: 연계 시험 그룹 메타(이름/최대간격)
 const SHEET_SEQ_MEMBERS = 'SequenceMembers'; // V1.33.0: 연계 시험 그룹 소속(순서 포함)
