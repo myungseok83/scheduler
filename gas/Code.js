@@ -1,7 +1,10 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.23
+ * VERSION: V9.24
+ * - [현장 결과] 📥 현장 결과 가져오기에서 💧 습기시험 전 방치 칸에 적은 값은 가져오지 않음
+ *   · 방치 칸 입력이 '⚠️ 확인 필요(일정 없는 칸에 입력)'로 뜨던 것 제외 · 이미 쌓인 방치 칸 기록도 다음 읽기 때 정리
+ * [V9.23]
  * - [판정] 판정 값에 '종료' 추가(웹앱 V10.1) — 출력시트 제목 앞 [종료]
  * [V9.22]
  * - [출력] 시험자 칸: 2일 이상 시험도 시험 기간 매일 선택해서 입력(시험인원 요청) — '첫날만' 방식(V9.19~V9.21) 폐지
@@ -3814,6 +3817,10 @@ function harvestFieldTab(ess, tabName, ctx) {
       const day = (c - 5) / SD + 1;
       const date = ym[1] + '-' + ('0' + ym[2]).slice(-2) + '-' + ('0' + day).slice(-2);
       const key = 'x|' + date + '|' + curEq + ' ' + curNo + '|' + r;
+      if (isHmSoakTitle(vals[r - 1][c - 2])) { // V9.24: 💧 습기시험 전 방치 칸에 적은 값은 현장 결과로 가져오지 않음(예전 기록도 정리)
+        if (ctx.records[key]) { delete ctx.records[key]; ctx.changed = true; }
+        continue;
+      }
       if (!ctx.records[key] || ctx.records[key].value !== v) {
         ctx.records[key] = { id: '', date: date, eq: curEq + ' ' + curNo, title: '(일정 없는 칸)', value: v, updatedAt: now };
         ctx.changed = true;
@@ -3821,6 +3828,8 @@ function harvestFieldTab(ess, tabName, ctx) {
     }
   }
 }
+// V9.24: 💧 방치 막대 제목 칸인지('💧 방치: …' / '💧½ 방치(오전): …')
+function isHmSoakTitle(t) { return /^💧½? 방치/.test(String(t || '').trim()); }
 function saveFieldCtx(ess, ctx) {
   const rs = ess.getSheetByName(FIELD_REC_TAB), ms = ess.getSheetByName(FIELD_MAP_TAB);
   const recRows = Object.keys(ctx.records).sort().map(function (k) { const r = ctx.records[k]; return [k, r.id, r.date, r.eq, r.title, r.value, r.updatedAt]; });
