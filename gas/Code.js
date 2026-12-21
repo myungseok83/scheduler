@@ -1,7 +1,9 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.24
+ * VERSION: V9.25
+ * - [동기화] 불러오기 결과에 서버 정보(버전·서버 ID) 추가 — 웹앱이 PC·아이패드가 같은 서버에 연결됐는지 확인(웹앱 V10.24)
+ * [V9.24]
  * - [현장 결과] 📥 현장 결과 가져오기에서 💧 습기시험 전 방치 칸에 적은 값은 가져오지 않음
  *   · 방치 칸 입력이 '⚠️ 확인 필요(일정 없는 칸에 입력)'로 뜨던 것 제외 · 이미 쌓인 방치 칸 기록도 다음 읽기 때 정리
  * [V9.23]
@@ -631,7 +633,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.16';
+const GAS_VERSION = 'V9.25';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -1193,7 +1195,8 @@ function readAll() {
   const timing = {}; Object.keys(READ_TIMING).forEach(function (k) { if (k.indexOf('__') !== 0) timing[k] = READ_TIMING[k]; });
   timing.total = Date.now() - READ_TIMING.__start; READ_TIMING = null;
   let syncInfo = null; try { syncInfo = getSyncInfo(); } catch (e) {} // V5.3
-  return { users, schedules, requests, masterStatus: LAST_MASTER_STATUS, timing: timing, syncInfo: syncInfo, sequences: sequences.map(function (g) { return { groupId: g.groupId, name: g.name, maxGapDays: g.maxGapDays }; }) };
+  let serverInfo = { version: GAS_VERSION, app: 'tsm-main' }; try { serverInfo.scriptId = ScriptApp.getScriptId(); } catch (e) {} // V9.25: 기기마다 같은 서버인지 확인용
+  return { users, schedules, requests, masterStatus: LAST_MASTER_STATUS, timing: timing, syncInfo: syncInfo, serverInfo: serverInfo, sequences: sequences.map(function (g) { return { groupId: g.groupId, name: g.name, maxGapDays: g.maxGapDays }; }) };
 }
 
 // '계획일자'/'종료일자' 칸이 실제 Date 타입일 수도, "2026.06.29" 같은 텍스트일 수도 있어
@@ -3310,6 +3313,7 @@ function markExportDirtyFromRequest(action, body) {
     markReminderDone: 1, saveSequenceGroup: 1, deleteSequenceGroup: 1, setMasterReview: 1, setMasterHours: 1,
     setMasterReschedule: 1, setMasterArrival: 1, exportNow: 1, retryMirror: 1, markNightShift: 1, markNightShiftBatch: 1 };
   if (SKIP[action]) return;
+  try { const pe = body && body.schedule && String(body.schedule.eqId || ''); if (pe === 'view_pref_config' || pe === 'rel_pref_config') return; } catch (eP) {} // V9.25: 보기 설정 저장은 출력 갱신 불필요
   if (!props().getProperty(PROP_EXPORT_ID)) return;
   const months = {};
   const addRange = function (o) {
@@ -3370,7 +3374,7 @@ function collectExportData() {
   masters.forEach(function (m) { const o = norm(m, 'master'); if (o) items.push(o); });
   apps.forEach(function (s) {
     const eq = String(s.eqId || '');
-    if (eq === 'attendance_config' || eq === 'hm_storage_config' || eq === 'sample_supply_config' || eq === 'attach_config') return; // V9.4 / V9.6: 설정·첨부 레코드는 출력 안 함
+    if (eq === 'attendance_config' || eq === 'hm_storage_config' || eq === 'sample_supply_config' || eq === 'attach_config' || eq === 'view_pref_config' || eq === 'rel_pref_config') return; // V9.25: 보기 설정 제외 // V9.4 / V9.6: 설정·첨부 레코드는 출력 안 함
     const o = norm(s, 'app'); if (!o) return;
     if (eq === 'holiday') { holidays.push(o); return; }
     if (eq === 'event') { events.push(o); return; }
