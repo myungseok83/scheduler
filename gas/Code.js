@@ -1,7 +1,9 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.25
+ * VERSION: V9.26
+ * - [출력] 신뢰성현황 직접 작성 이력(eqId 'rel_manual', 웹앱 V10.26)은 출력시트에 넣지 않음 · 저장해도 출력 갱신 안 함
+ * [V9.25]
  * - [동기화] 불러오기 결과에 서버 정보(버전·서버 ID) 추가 — 웹앱이 PC·아이패드가 같은 서버에 연결됐는지 확인(웹앱 V10.24)
  * [V9.24]
  * - [현장 결과] 📥 현장 결과 가져오기에서 💧 습기시험 전 방치 칸에 적은 값은 가져오지 않음
@@ -633,7 +635,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.25';
+const GAS_VERSION = 'V9.26';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -3313,7 +3315,7 @@ function markExportDirtyFromRequest(action, body) {
     markReminderDone: 1, saveSequenceGroup: 1, deleteSequenceGroup: 1, setMasterReview: 1, setMasterHours: 1,
     setMasterReschedule: 1, setMasterArrival: 1, exportNow: 1, retryMirror: 1, markNightShift: 1, markNightShiftBatch: 1 };
   if (SKIP[action]) return;
-  try { const pe = body && body.schedule && String(body.schedule.eqId || ''); if (pe === 'view_pref_config' || pe === 'rel_pref_config') return; } catch (eP) {} // V9.25: 보기 설정 저장은 출력 갱신 불필요
+  try { const pe = body && body.schedule && String(body.schedule.eqId || ''); if (pe === 'view_pref_config' || pe === 'rel_pref_config' || pe === 'rel_manual') return; } catch (eP) {} // V9.25: 보기 설정 저장은 출력 갱신 불필요
   if (!props().getProperty(PROP_EXPORT_ID)) return;
   const months = {};
   const addRange = function (o) {
@@ -3374,7 +3376,7 @@ function collectExportData() {
   masters.forEach(function (m) { const o = norm(m, 'master'); if (o) items.push(o); });
   apps.forEach(function (s) {
     const eq = String(s.eqId || '');
-    if (eq === 'attendance_config' || eq === 'hm_storage_config' || eq === 'sample_supply_config' || eq === 'attach_config' || eq === 'view_pref_config' || eq === 'rel_pref_config') return; // V9.25: 보기 설정 제외 // V9.4 / V9.6: 설정·첨부 레코드는 출력 안 함
+    if (eq === 'attendance_config' || eq === 'hm_storage_config' || eq === 'sample_supply_config' || eq === 'attach_config' || eq === 'view_pref_config' || eq === 'rel_pref_config' || eq === 'rel_manual') return; // V9.25: 보기 설정 제외 // V9.4 / V9.6: 설정·첨부 레코드는 출력 안 함
     const o = norm(s, 'app'); if (!o) return;
     if (eq === 'holiday') { holidays.push(o); return; }
     if (eq === 'event') { events.push(o); return; }
