@@ -1,7 +1,10 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.26
+ * VERSION: V9.27
+ * - [출력] 💧 습기시험 전 방치가 다른 시험·사용불가와 겹치면 빈 환경챔버로 자동 이동(웹앱 V10.29와 같은 규칙, 2026-12-22부터)
+ *   · 옮긴 칸에는 '↪ 8호 사용 중이라 이동', 빈 챔버가 없거나 직접 고른 챔버가 겹치면 '⚠️ 다른 일정과 겹침' 표시
+ * [V9.26]
  * - [출력] 신뢰성현황 직접 작성 이력(eqId 'rel_manual', 웹앱 V10.26)은 출력시트에 넣지 않음 · 저장해도 출력 갱신 안 함
  * [V9.25]
  * - [동기화] 불러오기 결과에 서버 정보(버전·서버 ID) 추가 — 웹앱이 PC·아이패드가 같은 서버에 연결됐는지 확인(웹앱 V10.24)
@@ -635,7 +638,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.26';
+const GAS_VERSION = 'V9.27';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -3392,31 +3395,76 @@ function collectExportData() {
 
 // V6.0: 💧 습기시험 방치(웹앱 getHumidityStorageVirtuals와 같은 규칙) — 마지막날 6호(½일), 전날 7호, 그 앞은 8호
 const EXPORT_HM_SOAK_COLOR = '#bae6fd', EXPORT_HM_SOAK_FONT = '#0c4a6e';
+// 💧 방치 챔버 자동 배정(웹앱 hmAssignSoak = 서버 hmAssignSoak — 고치면 양쪽 모두 같게)
+//   기본 8→7→6호. 그 날 그 챔버에 다른 시험이나 고장·보수(사용불가)가 있으면 그 날부터 빈 챔버로 옮기고, 그 단계가 끝날 때까지 거기 둠
+//   고르는 순서: 가장 오래 비어 있는 챔버 → 다른 방치와 안 겹치는 챔버 → 8·7·6·3·1·4·5호 · 직접 고른 챔버는 옮기지 않음 · 빈 곳이 없으면 그대로 두고 겹침 표시
+//   plans: [{ key, days:[날짜번호], roles:['e'|'p'|'l'], ov:{e,p,l} }] → 각 plan.out = [{ eq, base, auto, clash }]
+var HM_SOAK_BASE = { e: 'env_8', p: 'env_7', l: 'env_6' }, HM_SOAK_ORDER = ['env_8', 'env_7', 'env_6', 'env_3', 'env_1', 'env_4', 'env_5'];
+var HM_SOAK_FROM = Math.round(Date.UTC(2026, 11, 22) / 86400000); // 이 날부터 적용(그 전 기록은 그대로)
+function hmAssignSoak(plans, isBusy) {
+  var claims = {}, claim = function (eq, d, n) { var k = eq + '|' + d; claims[k] = (claims[k] || 0) + n; };
+  plans.sort(function (a, b) { return a.days[0] - b.days[0] || a.days.length - b.days.length || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
+  plans.forEach(function (p) {
+    p.out = p.days.map(function (d, i) { var man = p.ov[p.roles[i]], eq = man || HM_SOAK_BASE[p.roles[i]]; claim(eq, d, 1);
+      return { eq: eq, base: eq, auto: false, manual: !!man, clash: d >= HM_SOAK_FROM && isBusy(eq, d) }; });
+  });
+  plans.forEach(function (p) {
+    var cur = null;
+    p.out.forEach(function (o, i) {
+      var d = p.days[i], role = p.roles[i];
+      if (i && p.roles[i - 1] !== role) cur = null;
+      if (o.manual || (!cur && !o.clash)) return;
+      if (!cur || isBusy(cur, d)) {
+        var best = null; cur = null;
+        HM_SOAK_ORDER.forEach(function (eq) {
+          var run = 0, shared = 0;
+          for (var j = i; j < p.days.length && p.roles[j] === role && !isBusy(eq, p.days[j]); j++) { run++; shared += (claims[eq + '|' + p.days[j]] || 0) - (p.out[j].eq === eq ? 1 : 0); }
+          if (run && (!best || run > best.run || (run === best.run && shared < best.shared))) best = { eq: eq, run: run, shared: shared };
+        });
+        if (!best) return;
+        cur = best.eq;
+      }
+      claim(o.eq, d, -1); claim(cur, d, 1); o.eq = cur; o.auto = cur !== o.base; o.clash = false;
+    });
+  });
+  return plans;
+}
+function hmDayNo(d) { return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000); }
 function addHumidityStorageVirtuals(items, apps) {
-  const add = [];
+  const plans = [], busy = {};
   let ov = {}; // V9.4: { '습기장비|시작일|제목': {e,p,l} }
   try { const c = (apps || []).filter(function (a) { return String(a.eqId) === 'hm_storage_config' && a.status !== 'deleted'; })[0]; if (c && c.desc) ov = JSON.parse(c.desc) || {}; } catch (e) { ov = {}; }
   const tz = Session.getScriptTimeZone();
+  const off = { '미입고': 1, '검증지연': 1, '지연': 1, '계획취소': 1 }; // V9.14: 계획취소
+  const envs = {}; EXPORT_EQUIPMENTS.forEach(function (e) { if (e[0].indexOf('env_') === 0) envs[e[0]] = 1; });
   items.forEach(function (o) {
-    if (o.eqId.indexOf('hm_') !== 0 || o.eqId === 'hm_1' || o.virtual) return; // V9.1: 습기 1호는 기간 전체 사용(환경챔버 규칙) → 방치 없음
-    if (isExportMaintenance(o)) return; // V6.1: 고장·보수 기록은 시료가 없으니 방치 없음
-    if (o.status === '미입고' || o.status === '검증지연' || o.status === '지연' || o.status === '계획취소') return; // V9.14: 계획취소
-    if (o.dur < 2) return;
-    let cur = null;
-    const ovr = ov[o.eqId + '|' + Utilities.formatDate(o.start, tz, 'yyyy-MM-dd') + '|' + String(o.title || '').trim()] || {};
-    for (let i = 0; i < o.dur; i++) {
-      const fromEnd = o.dur - 1 - i;
-      const eqId = fromEnd === 0 ? (ovr.l || 'env_6') : fromEnd === 1 ? (ovr.p || 'env_7') : (ovr.e || 'env_8');
-      const day = new Date(o.start); day.setDate(day.getDate() + i);
-      if (cur && cur.eqId === eqId && !cur.half && fromEnd !== 0) { cur.dur++; cur.end = new Date(day); continue; } // V9.4: 마지막날 ½은 따로
-      const half = fromEnd === 0;
-      cur = { id: 'hmv_' + o.id + '_' + i, src: 'virtual', virtual: true, half: half, eqId: eqId, title: o.title, owner: o.owner, desc: '',
-        start: new Date(day), end: new Date(day), dur: 1, status: '', night: false, prot: false,
-        text: (half ? '💧½ 방치(오전): ' : '💧 방치: ') + o.title, updatedAt: '' };
-      add.push(cur);
+    if (o.virtual) return;
+    const maint = isExportMaintenance(o);
+    if (envs[o.eqId]) { // V9.27: 환경챔버를 실제로 쓰는 날(일부 조건 사용 가능한 보수는 제외)
+      if (o.status === '계획취소' || (maint ? (o.id.indexOf('repair_') === 0 || o.id.indexOf('needrepair_') === 0) : off[o.status])) return;
+      (busy[o.eqId] = busy[o.eqId] || []).push([hmDayNo(o.start), hmDayNo(o.end)]);
+      return;
     }
+    if (o.eqId.indexOf('hm_') !== 0 || o.eqId === 'hm_1') return; // V9.1: 습기 1호는 기간 전체 사용(환경챔버 규칙) → 방치 없음
+    if (maint || off[o.status] || o.dur < 2) return; // V6.1: 고장·보수 기록은 시료가 없으니 방치 없음
+    const ovr = ov[o.eqId + '|' + Utilities.formatDate(o.start, tz, 'yyyy-MM-dd') + '|' + String(o.title || '').trim()] || {}, use = {}, days = [], roles = [];
+    ['e', 'p', 'l'].forEach(function (k) { if (envs[ovr[k]]) use[k] = ovr[k]; });
+    for (let i = 0; i < o.dur; i++) { days.push(hmDayNo(o.start) + i); roles.push(i === o.dur - 1 ? 'l' : i === o.dur - 2 ? 'p' : 'e'); }
+    plans.push({ s: o, key: o.eqId + '|' + String(o.title || '').trim(), ov: use, days: days, roles: roles });
   });
-  add.forEach(function (v) { items.push(v); });
+  const isBusy = function (eq, d) { return (busy[eq] || []).some(function (x) { return d >= x[0] && d <= x[1]; }); };
+  const no = function (id) { return id.replace('env_', '') + '호'; };
+  hmAssignSoak(plans, isBusy).forEach(function (p) {
+    const o = p.s; let cur = null;
+    p.out.forEach(function (a, i) {
+      const half = p.roles[i] === 'l', day = new Date(o.start); day.setDate(day.getDate() + i);
+      if (cur && cur.eqId === a.eq && !half && cur._a.auto === a.auto && cur._a.clash === a.clash && cur._a.base === a.base) { cur.dur++; cur.end = new Date(day); return; } // V9.4: 마지막날 ½은 따로
+      cur = { id: 'hmv_' + o.id + '_' + i, src: 'virtual', virtual: true, half: half, eqId: a.eq, title: o.title, owner: o.owner, desc: '',
+        start: new Date(day), end: new Date(day), dur: 1, status: '', night: false, prot: false, _a: a,
+        text: (half ? '💧½ 방치(오전): ' : '💧 방치: ') + o.title + (a.auto ? '\n↪ ' + no(a.base) + ' 사용 중이라 이동' : a.clash ? '\n⚠️ 다른 일정과 겹침' : ''), updatedAt: '' };
+      items.push(cur);
+    });
+  });
 }
 function isExportMaintenance(o) { // V6.1: 웹앱 isMaintenanceRecord와 같은 기준(id 접두어)
   for (const p in EXPORT_MAINT_COLOR) if (String(o.id).indexOf(p) === 0) return true;
