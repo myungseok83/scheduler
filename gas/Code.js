@@ -1,7 +1,15 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.28
+ * VERSION: V9.29
+ * - [보안] 서버가 요청마다 로그인과 권한을 확인(웹앱 V10.47)
+ *   · 로그인하면 출입증(토큰, 60일)을 발급 → 출입증이 없으면 읽기·저장 모두 거절 · 권한은 매번 Users 시트의 현재 값으로 판단
+ *   · 관리자만: 회원 권한·삭제·비밀번호 초기화·권한 요청 처리, 판정, 메모/분류, 일괄 등록 / 편집자: 그 밖의 저장 / 뷰어: 읽기 + 본인 근태·본인 보기 설정
+ *   · 비밀번호를 바꾸거나 회원을 지우면 그 사람의 기존 출입증은 바로 무효
+ * - [보안] 회원 비밀번호를 암호화해 저장(예전에 그대로 적힌 값은 누군가 처음 로그인할 때 한꺼번에 암호화)
+ *   · 비밀번호를 잊은 경우: 관리자 패널 🔑 초기화 · 관리자 본인은 Users 시트의 password 칸에 새 비밀번호를 적으면 됨(로그인하면 다시 암호화)
+ *   · 같은 아이디로 10번 틀리면 10분 동안 로그인 잠금
+ * [V9.28]
  * - [안전] 동시 수정 확인 — 저장·삭제 요청에 '고치기 전 내용(_base)'이 오면 지금 시트 내용과 비교(웹앱 V10.46)
  *   · 그 사이 다른 사람이 바꿨으면 저장하지 않고 status 'conflict'와 현재 내용을 돌려줌 → 웹앱이 물어보고, 그래도 저장이면 _force로 다시 보냄
  *   · 진행상태·보호·소요시간처럼 내가 안 바꾼 칸은 시트의 최신 값을 그대로 둠 · _base가 없는 예전 웹앱 요청은 전과 같이 처리
@@ -644,7 +652,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.28';
+const GAS_VERSION = 'V9.29';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -681,6 +689,75 @@ const CONTENT_COL_COUNT = 69; // E열(5) ~ BU열(73)
 function accessCodeValue() { try { return String(PropertiesService.getScriptProperties().getProperty('ACCESS_CODE') || '').trim(); } catch (e) { return ''; } }
 function accessOk(k) { const c = accessCodeValue(); return !c || String(k || '').trim() === c; }
 function accessDeniedResponse() { return jsonResponse({ status: 'fail', accessDenied: true, message: '접속 비밀번호가 필요합니다.' }); }
+
+// ===== V9.29: 🔐 로그인 확인(출입증) · 비밀번호 암호화 =====
+const SESSION_DAYS = 60, SESSION_RENEW_DAYS = 7, PW_ROUNDS = 300;
+const ADMIN_ACTIONS = { resolveRequest: 1, updateUserRole: 1, deleteUser: 1, resetPassword: 1, setJudgment: 1, bulkAddSchedules: 1,
+  saveMemo: 1, deleteMemo: 1, saveMemoCategory: 1, deleteMemoCategory: 1, markReminderDone: 1 };
+const ANY_USER_ACTIONS = { requestPermission: 1, changePassword: 1 };
+function loginRequiredResult() { return { status: 'fail', loginRequired: true, message: '보안이 강화되어 다시 로그인해야 합니다. 화면을 새로고침한 뒤 로그인해주세요.' }; }
+function sessionSecret() { // 처음 한 번 자동으로 만들어 스크립트 속성에 보관
+  const p = PropertiesService.getScriptProperties();
+  let s = p.getProperty('SESSION_SECRET');
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); p.setProperty('SESSION_SECRET', s); s = p.getProperty('SESSION_SECRET'); }
+  return s;
+}
+function hashPassword(pw, salt) {
+  salt = salt || Utilities.getUuid().replace(/-/g, '').substring(0, 16);
+  let b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + '|' + pw, Utilities.Charset.UTF_8);
+  for (let i = 0; i < PW_ROUNDS; i++) b = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, b);
+  return 'h1$' + salt + '$' + Utilities.base64EncodeWebSafe(b);
+}
+function isHashedPassword(v) { return /^h1\$[^$]+\$.{40,}$/.test(String(v)); }
+function passwordMatches(stored, pw) {
+  if (!isHashedPassword(stored)) return String(stored) !== '' && String(stored) === String(pw);
+  return hashPassword(String(pw), String(stored).split('$')[1]) === String(stored);
+}
+function encryptPlainPasswords(sh, data) { // 그대로 적힌 비밀번호를 모두 암호화
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][0] === '' || data[i][1] === '' || isHashedPassword(data[i][1])) continue;
+    data[i][1] = hashPassword(String(data[i][1]));
+    sh.getRange(i + 1, 2).setValue(data[i][1]);
+  }
+}
+function signSession(text) { return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(text, sessionSecret(), Utilities.Charset.UTF_8)); }
+function makeSessionToken(username, storedPw) {
+  const text = Utilities.base64EncodeWebSafe(JSON.stringify({ u: String(username), t: Date.now(), p: String(storedPw).slice(-12) }), Utilities.Charset.UTF_8);
+  return text + '.' + signSession(text);
+}
+// 출입증 → 회원 { username, name, role, token(새로 발급할 때만) } · 틀리거나 만료·탈퇴·비밀번호 변경이면 null
+function sessionUser(token) {
+  const m = String(token || '').split('.');
+  if (m.length !== 2 || !m[0] || signSession(m[0]) !== m[1]) return null;
+  let o; try { o = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(m[0])).getDataAsString()); } catch (e) { return null; }
+  const age = Date.now() - Number(o.t);
+  if (!(age >= -600000 && age < SESSION_DAYS * 86400000)) return null;
+  const data = usersSheet().getDataRange().getValues();
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][0]) !== o.u) continue;
+    if (!isHashedPassword(data[i][1]) || String(data[i][1]).slice(-12) !== o.p) return null;
+    return { username: String(data[i][0]), name: String(data[i][2]), role: String(data[i][3]), token: age > SESSION_RENEW_DAYS * 86400000 ? makeSessionToken(o.u, data[i][1]) : '' };
+  }
+  return null;
+}
+function viewerOwnsRecord(user, s) { // 뷰어가 저장·삭제할 수 있는 것: 본인 근태, 본인 보기 설정
+  const eq = String((s && s.eqId) || '');
+  if (eq === 'attendance') return String(s.owner) === user.name;
+  if (eq === 'view_pref_config' || eq === 'rel_pref_config') return String(s.title) === user.username;
+  return false;
+}
+function permissionError(user, action, body) { // 허용이면 '' / 아니면 안내 문구
+  if (user.role === 'admin' || ANY_USER_ACTIONS[action]) return '';
+  if (ADMIN_ACTIONS[action]) return '관리자만 할 수 있습니다.';
+  if (user.role === 'editor') return '';
+  if (action === 'saveSchedule' || action === 'deleteSchedule') {
+    const s = body.schedule, id = String((action === 'saveSchedule' ? s && s.id : body.id) || '');
+    const old = sheetToObjects(schedulesSheet()).filter(function (x) { return String(x.id) === id; })[0];
+    const ok = action === 'saveSchedule' ? viewerOwnsRecord(user, s) && (!old || viewerOwnsRecord(user, old)) : (!old || viewerOwnsRecord(user, old));
+    if (ok) return '';
+  }
+  return '권한이 없습니다. 관리자에게 편집 권한을 요청해주세요.';
+}
 function doGet(e) {
   try {
     const action = (e && e.parameter && e.parameter.action) || 'read';
@@ -689,8 +766,12 @@ function doGet(e) {
       return jsonResponse({ status: 'success', required: !!accessCodeValue(), ok: accessOk(ak), version: GAS_VERSION });
     }
     if (action !== 'version' && !accessOk(e.parameter.ak)) return accessDeniedResponse(); // V9.0
+    const user = action === 'version' ? null : sessionUser(e.parameter.tk); // V9.29: 🔐 로그인 확인
+    if (action !== 'version' && !user) return jsonResponse(loginRequiredResult());
     if (action === 'read') {
-      return jsonResponse({ status: 'success', data: readAll() });
+      const all = { status: 'success', data: readAll() };
+      if (user.token) all.newToken = user.token; // 쓰는 동안 자동 연장
+      return jsonResponse(all);
     }
     if (action === 'getHistory') {
       return jsonResponse({ status: 'success', data: getHistoryForSchedule(e.parameter.scheduleId, e.parameter.eqId, e.parameter.rawContent, e.parameter.title) });
@@ -733,6 +814,13 @@ function doPost(e) {
     const action = e.parameter.action;
     const body = JSON.parse(e.postData.contents || '{}');
     if (!accessOk(e.parameter.ak || body._ak)) return accessDeniedResponse(); // V9.0: 🔑 접속 비밀번호
+    if (action !== 'login' && action !== 'register') { // V9.29: 🔐 로그인·권한 확인
+      const user = sessionUser(e.parameter.tk || body._tk);
+      if (!user) return jsonResponse(loginRequiredResult());
+      const deny = permissionError(user, action, body);
+      if (deny) return jsonResponse({ status: 'fail', permDenied: true, message: deny });
+      body._user = user;
+    }
     if (action === 'exportRunNow') return jsonResponse(handleExportRunNow(body)); // V7.0: 저장 잠금 없이 실행(오래 걸려도 다른 저장을 막지 않음)
 
     lock = LockService.getScriptLock();
@@ -784,6 +872,7 @@ function routePostAction(action, body) {
     case 'updateUserRole': return handleUpdateUserRole(body);
     case 'deleteUser': return handleDeleteUser(body);
     case 'changePassword': return handleChangePassword(body);
+    case 'resetPassword': return handleResetPassword(body); // V9.29
     case 'addHistory': return handleAddHistory(body);
     case 'updateHistoryReason': return handleUpdateHistoryReason(body); // V9.2
     case 'getFieldResults': return handleGetFieldResults(body); // V9.5
@@ -2189,18 +2278,22 @@ function handleUpdateMasterProgressStatus(body) {
 
 function handleLogin(body) {
   const username = (body.username || '').trim();
-  const password = body.password || '';
+  const password = String(body.password || '');
+  const cache = CacheService.getScriptCache(), failKey = 'loginfail_' + Utilities.base64EncodeWebSafe(username, Utilities.Charset.UTF_8).slice(0, 200); // V9.29
+  const fails = parseInt(cache.get(failKey), 10) || 0;
+  if (fails >= 10) return { status: 'fail', message: '비밀번호를 여러 번 틀려 잠겼습니다. 10분 뒤에 다시 시도해주세요.' };
   const sh = usersSheet();
   const data = sh.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === username) {
-      if (data[i][1] === password) {
-        return { status: 'success', user: { username: data[i][0], name: data[i][2], role: data[i][3] } };
-      }
-      return { status: 'fail', message: '비밀번호가 일치하지 않습니다.' };
+    if (username && String(data[i][0]) === username) {
+      if (!passwordMatches(data[i][1], password)) break;
+      encryptPlainPasswords(sh, data); // 예전에 그대로 적힌 비밀번호 정리
+      cache.remove(failKey);
+      return { status: 'success', user: { username: String(data[i][0]), name: data[i][2], role: data[i][3] }, token: makeSessionToken(username, data[i][1]) };
     }
   }
-  return { status: 'fail', message: '존재하지 않는 계정입니다.' };
+  cache.put(failKey, String(fails + 1), 600);
+  return { status: 'fail', message: '아이디 또는 비밀번호가 맞지 않습니다.' };
 }
 
 function handleRegister(body) {
@@ -2213,10 +2306,10 @@ function handleRegister(body) {
   const data = sh.getDataRange().getValues();
   const isFirstUser = data.length < 2; // 헤더만 있는 경우 = 최초 가입자
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === username) return { status: 'fail', message: '이미 존재하는 아이디입니다.' };
+    if (String(data[i][0]) === username) return { status: 'fail', message: '이미 존재하는 아이디입니다.' };
   }
   const role = isFirstUser ? 'admin' : 'viewer';
-  sh.appendRow([username, password, name, role, new Date().toISOString()]);
+  sh.appendRow([username, hashPassword(String(password)), name, role, new Date().toISOString()]); // V9.29: 암호화
   return { status: 'success', user: { username, name, role } };
 }
 
@@ -2596,7 +2689,7 @@ function handleDeleteSchedule(body) {
 function handleRequestPermission(body) {
   const sh = requestsSheet();
   const id = Date.now().toString();
-  sh.appendRow([id, body.username, body.name, body.message || '', 'pending', new Date().toISOString(), '']);
+  sh.appendRow([id, body._user.username, body._user.name, body.message || '', 'pending', new Date().toISOString(), '']); // V9.29: 로그인한 본인으로만
   return { status: 'success' };
 }
 
@@ -2618,41 +2711,53 @@ function handleResolveRequest(body) {
     const ush = usersSheet();
     const udata = ush.getDataRange().getValues();
     for (let i = 1; i < udata.length; i++) {
-      if (udata[i][0] === username) { ush.getRange(i + 1, 4).setValue('editor'); break; }
+      if (String(udata[i][0]) === String(username)) { ush.getRange(i + 1, 4).setValue('editor'); break; }
     }
   }
   return { status: 'success' };
 }
 
 function handleUpdateUserRole(body) {
+  if (String(body.username) === body._user.username) return { status: 'fail', message: '본인 권한은 바꿀 수 없습니다.' }; // V9.29
+  if (['admin', 'editor', 'viewer'].indexOf(body.role) === -1) return { status: 'fail', message: '알 수 없는 권한입니다.' };
   const sh = usersSheet();
   const data = sh.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === body.username) { sh.getRange(i + 1, 4).setValue(body.role); break; }
+    if (String(data[i][0]) === String(body.username)) { sh.getRange(i + 1, 4).setValue(body.role); break; }
   }
   return { status: 'success' };
 }
 
 function handleDeleteUser(body) {
+  if (String(body.username) === body._user.username) return { status: 'fail', message: '본인 계정은 삭제할 수 없습니다.' }; // V9.29
   const sh = usersSheet();
   const data = sh.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === body.username) { sh.deleteRow(i + 1); break; }
+    if (String(data[i][0]) === String(body.username)) { sh.deleteRow(i + 1); break; }
   }
   return { status: 'success' };
 }
 
-function handleChangePassword(body) {
-  const sh = usersSheet();
-  const data = sh.getDataRange().getValues();
+function setUserPassword(username, newPassword, oldPassword) { // oldPassword가 undefined면 확인 생략(관리자 초기화)
+  if (String(newPassword || '').length < 6) return { status: 'fail', message: '새 비밀번호는 6자 이상이어야 합니다.' };
+  const sh = usersSheet(), data = sh.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === body.username) {
-      if (data[i][1] !== body.oldPassword) return { status: 'fail', message: '기존 비밀번호가 일치하지 않습니다.' };
-      sh.getRange(i + 1, 2).setValue(body.newPassword);
-      return { status: 'success' };
-    }
+    if (String(data[i][0]) !== String(username)) continue;
+    if (oldPassword !== undefined && !passwordMatches(data[i][1], oldPassword)) return { status: 'fail', message: '기존 비밀번호가 맞지 않습니다.' };
+    const h = hashPassword(String(newPassword));
+    sh.getRange(i + 1, 2).setValue(h);
+    return { status: 'success', hash: h };
   }
   return { status: 'fail', message: '사용자를 찾을 수 없습니다.' };
+}
+function handleChangePassword(body) { // V9.29: 로그인한 본인 것만
+  const r = setUserPassword(body._user.username, body.newPassword, String(body.oldPassword || ''));
+  return r.status === 'success' ? { status: 'success', token: makeSessionToken(body._user.username, r.hash) } : r;
+}
+function handleResetPassword(body) { // V9.29: 관리자 → 다른 회원의 비밀번호를 새로 정함(그 사람은 다시 로그인)
+  if (String(body.username) === body._user.username) return { status: 'fail', message: '본인 비밀번호는 🔑 비밀번호 변경에서 바꿔주세요.' };
+  const r = setUserPassword(body.username, body.newPassword);
+  return r.status === 'success' ? { status: 'success' } : r;
 }
 
 function handleAddHistory(body) {
@@ -3380,7 +3485,7 @@ function ymdToDate(str) { const m = String(str).match(/^(\d{4})-(\d{1,2})-(\d{1,
 
 // 저장 요청에서 바뀐 날짜 범위를 찾아 그 달들을 '다시 그릴 달'로 표시
 function markExportDirtyFromRequest(action, body) {
-  const SKIP = { login: 1, register: 1, requestPermission: 1, resolveRequest: 1, updateUserRole: 1, deleteUser: 1, changePassword: 1,
+  const SKIP = { login: 1, register: 1, requestPermission: 1, resolveRequest: 1, updateUserRole: 1, deleteUser: 1, changePassword: 1, resetPassword: 1,
     addHistory: 1, reassignScheduleHistory: 1, saveMemo: 1, deleteMemo: 1, saveMemoCategory: 1, deleteMemoCategory: 1,
     markReminderDone: 1, saveSequenceGroup: 1, deleteSequenceGroup: 1, setMasterReview: 1, setMasterHours: 1,
     setMasterReschedule: 1, setMasterArrival: 1, exportNow: 1, retryMirror: 1, markNightShift: 1, markNightShiftBatch: 1 };
