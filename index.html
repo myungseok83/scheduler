@@ -1,6 +1,11 @@
 <!DOCTYPE html>
 <!-- ===============================================================
-     시험 스케줄 관리 시스템 V10.44
+     시험 스케줄 관리 시스템 V10.45
+     - ⚡ 화면 그리기 속도: 🩺 리스크 배지 계산에서 지그·시뮬레이터 겹침을 볼 때 기간이 겹치는 일정만 비교(결과는 전과 같음)
+     - 🔒 일정 제목·담당자·휴일명·회원 이름·권한 요청·메모 등에 적은 글자가 코드로 실행되던 문제 수정 — 적은 글자 그대로 표시
+       · 메모 본문은 서식·표·이미지를 유지하고 실행되는 코드만 제거
+     - GAS 변경 없음
+     [V10.44]
      - 🧹 시험막대에 마우스를 올리면 나오는 버튼 창: 한 줄로 길던 것을 상태 / 판정 / 작업 줄로 나눔(최대 3줄, 쓸 버튼이 없는 줄은 숨김)
      - GAS 변경 없음
      [V10.43]
@@ -3023,7 +3028,7 @@ tr[data-memo-empty] > td{ }
 const LS_GAS_URL = 'tsm_gas_url';
 const LS_SESSION = 'tsm_session';
 const LS_DARKMODE = 'tsm_dark_mode';
-const APP_VERSION = 'V10.44'; // V10.24: 옛 화면(캐시) 감지용 — 파일 머리말 버전과 같게 유지
+const APP_VERSION = 'V10.45'; // V10.24: 옛 화면(캐시) 감지용 — 파일 머리말 버전과 같게 유지
 { const e = document.getElementById('auth-ver'); if (e) e.textContent = APP_VERSION; } // V10.35: 로그인 화면 버전이 옛 번호로 남던 문제
 
 // 다크모드: 화면이 그려지기 전에 즉시 적용해 라이트→다크 전환 시 깜빡임(FOUC) 방지
@@ -3302,7 +3307,7 @@ function populateAttendanceTypeSelect(targetId){
   const sel = document.getElementById(targetId);
   if (!sel) return;
   const current = sel.value;
-  sel.innerHTML = attendanceTypes.map(t=>`<option value="${t.id}">${t.name}</option>`).join('');
+  sel.innerHTML = attendanceTypes.map(t=>`<option value="${t.id}">${jigEsc(t.name)}</option>`).join('');
   if (attendanceTypes.some(t=>t.id===current)) sel.value = current;
 }
 
@@ -3404,8 +3409,8 @@ function openDayAttendanceListModal(dateStr, items){
   wrap.innerHTML = items.map(s=>{
     const meta = getAttendanceTypeMeta(s.desc, s.title);
     return `<div onclick='closeModal("modal-daylist");openAttendanceModal(${attrJson(s)})' class="p-3 bg-slate-50 hover:bg-slate-100 rounded-xl cursor-pointer flex items-center gap-2">
-      <span class="text-white text-[10px] font-bold px-2 py-1 rounded ${meta.colorClass}">${meta.name}</span>
-      <span class="text-sm font-bold text-slate-700">${s.owner||''}</span>
+      <span class="text-white text-[10px] font-bold px-2 py-1 rounded ${meta.colorClass}">${jigEsc(meta.name)}</span>
+      <span class="text-sm font-bold text-slate-700">${jigEsc(s.owner||'')}</span>
     </div>`;
   }).join('');
   openModal('modal-daylist');
@@ -3484,7 +3489,7 @@ function renderAttendanceTypeManageList(){
     const colorClass = ATTENDANCE_COLOR_PALETTE[t.color] || ATTENDANCE_COLOR_PALETTE.slate;
     return `
       <div class="flex items-center justify-between p-2 bg-slate-50 rounded-lg">
-        <span class="text-xs font-bold px-2 py-1 rounded text-white ${colorClass}">${t.name}</span>
+        <span class="text-xs font-bold px-2 py-1 rounded text-white ${colorClass}">${jigEsc(t.name)}</span>
         <div class="flex gap-1.5">
           <button onclick='editAttendanceTypeEntry(${attrJson(t)})' class="text-slate-400 hover:text-indigo-600 text-xs">✏️</button>
           <button onclick="deleteAttendanceTypeEntry('${t.id}')" class="text-slate-400 hover:text-rose-500 text-xs">🗑️</button>
@@ -3826,7 +3831,7 @@ function showJigConflictModal(info){
       : `${info.group?`🔗 공용 [${info.group}] · `:''}[${info.vehicle}] ${info.item}${info.spec?' ('+info.spec+')':''} — 같은 일정에 이미 ${info.conflicts.length}건이 예정되어 있습니다 (지그 ${info.limit ?? JIG_DEFAULT_QTY}대${info.rented?` · 반출 ${info.rented}대 반영`:''} → 최대 ${info.limit ?? JIG_DEFAULT_QTY}건).`;
     document.getElementById('jig-conflict-list').innerHTML = info.conflicts.map(s=>{
       const eq = getEq(s.eqId);
-      return `<div class="text-[11px] text-slate-600 bg-slate-50 rounded-lg px-2.5 py-1.5">${eq?eq.icon:''} ${eq?eq.name:''} · ${s.title} (${s.startDate}, ${s.duration}일)</div>`;
+      return `<div class="text-[11px] text-slate-600 bg-slate-50 rounded-lg px-2.5 py-1.5">${eq?eq.icon:''} ${eq?eq.name:''} · ${jigEsc(s.title)} (${s.startDate}, ${s.duration}일)</div>`;
     }).join('');
     openModal('modal-jig-conflict');
   });
@@ -4400,7 +4405,7 @@ function populateReflowExistingSelect(){
     .sort((a,b)=> parseLocalDate(a.startDate) - parseLocalDate(b.startDate));
   sel.innerHTML = list.map(s=>{
     const locked = isMasterSchedule(s);
-    return `<option value="${s.id}">${locked?'':''}${s.title} (${s.startDate}, ${s.duration}일)</option>`;
+    return `<option value="${s.id}">${locked?'':''}${jigEsc(s.title)} (${s.startDate}, ${s.duration}일)</option>`;
   }).join('');
   onReflowExistingSelectChange();
 }
@@ -4709,11 +4714,11 @@ function renderReflowPreview(res){
       oldBarHtml = `<div title="반영 전: ${r.oldStart} (${r.oldDuration}일)" style="position:absolute;left:${oldLeft}px;width:${oldW}px;top:4px;height:12px;border:2px dashed #94a3b8;border-radius:5px;box-sizing:border-box;"></div>`;
     }
     const barColor = r.jig ? '#e11d48' : (r.self ? '#0284c7' : '#4f46e5');
-    const newBarHtml = `<div title="반영 후: ${r.newStart} (${r.newDuration}일)" style="position:absolute;left:${newLeft}px;width:${newW}px;top:19px;height:15px;background:${barColor};border-radius:5px;box-sizing:border-box;display:flex;align-items:center;padding-left:4px;font-size:9px;font-weight:800;color:#fff;overflow:hidden;white-space:nowrap;">${newW>36?r.title:''}</div>`;
+    const newBarHtml = `<div title="반영 후: ${r.newStart} (${r.newDuration}일)" style="position:absolute;left:${newLeft}px;width:${newW}px;top:19px;height:15px;background:${barColor};border-radius:5px;box-sizing:border-box;display:flex;align-items:center;padding-left:4px;font-size:9px;font-weight:800;color:#fff;overflow:hidden;white-space:nowrap;">${newW>36?jigEsc(r.title):''}</div>`;
     return `<div style="position:relative;height:${rowH}px;border-bottom:1px solid #f1f5f9;">${oldBarHtml}${newBarHtml}</div>`;
   }).join('');
 
-  const labelsHtml = rows.map(r=>`<div style="height:${rowH}px;display:flex;align-items:center;font-size:11px;font-weight:800;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px;border-bottom:1px solid #f1f5f9;">${r.title}</div>`).join('');
+  const labelsHtml = rows.map(r=>`<div style="height:${rowH}px;display:flex;align-items:center;font-size:11px;font-weight:800;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:8px;border-bottom:1px solid #f1f5f9;">${jigEsc(r.title)}</div>`).join('');
 
   wrap.innerHTML = `
     <div class="flex items-center justify-between mb-1.5">
@@ -4753,21 +4758,21 @@ function renderReflowResult(res){
   const selfReasonHtml = niConflict ? `<textarea class="field-input mt-2 !text-[11px] resize-none" id="reflow-self-jig-reason" rows="2" placeholder="지그 중복인 채로 진행하는 사유 (예: 지그 1개 임시 대여 예정)"></textarea>` : '';
   const selfCardHtml = ni.mode==='move' ? `
     <div class="bg-sky-50 border border-sky-100 rounded-xl p-3 text-xs">
-      <div class="font-bold text-sky-700">${ni.isMasterTarget?'':''}🔁 조정 · ${ni.title} · ${eq?eq.icon:''} ${eq?eq.name:''}</div>
+      <div class="font-bold text-sky-700">${ni.isMasterTarget?'':''}🔁 조정 · ${jigEsc(ni.title)} · ${eq?eq.icon:''} ${eq?eq.name:''}</div>
       <div class="mt-1">${ni.oldStart}~${fmtISO(reflowEndDate(parseLocalDate(ni.oldStart), ni.oldDuration))} (${ni.oldDuration}일) <span class="text-slate-400">→</span>
         <b>${ni.start}~${fmtISO(reflowEndDate(parseLocalDate(ni.start), ni.duration))} (${ni.duration}일)</b></div>
       ${ni.isMasterTarget ? `<div class="text-slate-400 mt-1">🔒 자동연동(마스터) 일정 — 반영 시 원본 '시험계획표' 시트에 직접 반영됩니다.</div>` : ''}
       ${workdayNote}
-      ${niConflict ? `<div class="text-rose-600 font-bold mt-1">⚠️ ${jigConflictShortText(res.directConflicts[0])}</div>` : ''}
+      ${niConflict ? `<div class="text-rose-600 font-bold mt-1">⚠️ ${jigEsc(jigConflictShortText(res.directConflicts[0]))}</div>` : ''}
       ${selfReasonHtml}
     </div>` : `
     <div class="bg-sky-50 border border-sky-100 rounded-xl p-3 text-xs">
       <div class="flex items-center justify-between font-bold text-sky-700">
-        <span>🆕 신규 · ${ni.title} · ${eq?eq.icon:''} ${eq?eq.name:''}</span>
+        <span>🆕 신규 · ${jigEsc(ni.title)} · ${eq?eq.icon:''} ${eq?eq.name:''}</span>
         <span>${ni.start} ~ ${fmtISO(reflowEndDate(parseLocalDate(ni.start), ni.duration))} (${ni.duration}일)</span>
       </div>
       ${workdayNote}
-      ${niConflict ? `<div class="text-rose-600 font-bold mt-1">⚠️ ${jigConflictShortText(res.directConflicts[0])}</div>` : ''}
+      ${niConflict ? `<div class="text-rose-600 font-bold mt-1">⚠️ ${jigEsc(jigConflictShortText(res.directConflicts[0]))}</div>` : ''}
       ${selfReasonHtml}
     </div>`;
   nearList.insertAdjacentHTML('beforeend', selfCardHtml);
@@ -4803,20 +4808,20 @@ function reflowChangeRowHtml(c){
   return `
   <div class="rounded-xl p-3 text-xs border ${hasJig?'bg-rose-50 border-rose-100':'bg-amber-50 border-amber-100'}">
     <div class="flex items-center justify-between font-bold ${hasJig?'text-rose-700':'text-slate-700'}">
-      <span>${isMaster?'':''}${s.title} <span class="font-normal text-slate-400">· ${eq?eq.icon:''} ${eq?eq.name:''}</span> ${gradeBadge}</span>
+      <span>${isMaster?'':''}${jigEsc(s.title)} <span class="font-normal text-slate-400">· ${eq?eq.icon:''} ${eq?eq.name:''}</span> ${gradeBadge}</span>
       <span>${c.oldStart} → ${c.newStart} <span class="text-slate-400">(+${c.pushedDays}일)</span></span>
     </div>
-    ${hasJig ? `<div class="text-rose-600 font-bold mt-1">⚠️ ${c.jig.kind==='room2' ? jigConflictShortText(c.jig) : `이동하면 동일 차종·품목 지그가 같은 기간에 ${c.jig.conflicts.length+1}건 겹칩니다.`}</div>` : ''}
+    ${hasJig ? `<div class="text-rose-600 font-bold mt-1">⚠️ ${c.jig.kind==='room2' ? jigEsc(jigConflictShortText(c.jig)) : `이동하면 동일 차종·품목 지그가 같은 기간에 ${c.jig.conflicts.length+1}건 겹칩니다.`}</div>` : ''}
     ${hasJig && c.alternative ? `
       <div class="mt-2 p-2 rounded-lg bg-emerald-50 text-emerald-700">
-        🔄 대안: <b>${c.alternative.partner.title}</b>보다 먼저 처리하도록 순서를 바꾸면 충돌이 사라집니다(총 밀림 ${c.alternative.totalImpact}일).
+        🔄 대안: <b>${jigEsc(c.alternative.partner.title)}</b>보다 먼저 처리하도록 순서를 바꾸면 충돌이 사라집니다(총 밀림 ${c.alternative.totalImpact}일).
         <button type="button" class="ml-1 text-[11px] font-bold underline" onclick="event.preventDefault(); applyReflowAlternative('${s.id}','alternative')">이 대안 적용</button>
       </div>` : ''}
     ${hasJig ? `<textarea class="field-input mt-2 !text-[11px] resize-none reflow-jig-reason" data-id="${s.id}" rows="2" placeholder="지그 중복인 채로 진행하는 사유를 입력해주세요 (필수, 예: 지그 1개 임시 대여 예정)"></textarea>` : ''}
-    ${bigPush ? `<div class="text-amber-700 font-bold mt-1">⚠️ 보호 대상인데 ${c.pushedDays}일(D+${REFLOW_FREE_PUSH_DAYS} 초과) 밀립니다.${s.protectReason?` (사유: ${s.protectReason})`:''}</div>` : ''}
+    ${bigPush ? `<div class="text-amber-700 font-bold mt-1">⚠️ 보호 대상인데 ${c.pushedDays}일(D+${REFLOW_FREE_PUSH_DAYS} 초과) 밀립니다.${s.protectReason?` (사유: ${jigEsc(s.protectReason)})`:''}</div>` : ''}
     ${bigPush && c.protectAlternative ? `
       <div class="mt-2 p-2 rounded-lg bg-emerald-50 text-emerald-700">
-        🔄 대안: <b>${c.protectAlternative.partner.title}</b>이(가) 대신 먼저 밀리도록 순서를 바꾸면 이 일정은 ${c.protectAlternative.targetPushedDays}일만 밀립니다.
+        🔄 대안: <b>${jigEsc(c.protectAlternative.partner.title)}</b>이(가) 대신 먼저 밀리도록 순서를 바꾸면 이 일정은 ${c.protectAlternative.targetPushedDays}일만 밀립니다.
         <button type="button" class="ml-1 text-[11px] font-bold underline" onclick="event.preventDefault(); applyReflowAlternative('${s.id}','protectAlternative')">이 대안 적용</button>
       </div>` : ''}
   </div>`;
@@ -5035,7 +5040,7 @@ function renderReflowBatchLog(){
         <span class="font-bold">${b.id} · ${b.items.length}건 조정${b.newItemId?' + 신규 1건':''}</span>
         ${b.undone ? `<span class="text-slate-400">되돌림</span>` : `<button type="button" class="font-bold text-sky-600 hover:underline" onclick="undoReflowBatch('${b.id}')">되돌리기</button>`}
       </div>
-      ${b.skippedNote ? `<div class="text-amber-600 mt-1">${b.skippedNote}</div>` : ''}
+      ${b.skippedNote ? `<div class="text-amber-600 mt-1">${jigEsc(b.skippedNote)}</div>` : ''}
     </div>`).join('');
 }
 
@@ -7998,7 +8003,7 @@ function renderCalendar(targetBody){
       const numClass = isToday ? 'bg-indigo-600 text-white rounded-full w-6 h-6 flex items-center justify-center' : (dow===0||hasHolidayShading?'text-rose-500':dow===6?'text-blue-500':'text-slate-700');
       const badgeIcon = dayHolidays[0] && isHolidayType(dayHolidays[0]) ? '🎌' : '📌';
       const holidayBadge = dayHolidays.length>0
-        ? `<span class="text-[9px] font-bold text-rose-600 bg-white/80 rounded px-1.5 py-0.5 truncate max-w-[68%] cursor-pointer" title="${dayHolidays.map(h=>h.title).join(', ').replace(/"/g,'&quot;')}" onclick="event.stopPropagation();openDateHolidays('${dateStr}')">${badgeIcon} ${dayHolidays[0].title}${dayHolidays.length>1?` 외${dayHolidays.length-1}`:''}</span>`
+        ? `<span class="text-[9px] font-bold text-rose-600 bg-white/80 rounded px-1.5 py-0.5 truncate max-w-[68%] cursor-pointer" title="${jigEsc(dayHolidays.map(h=>h.title).join(', '))}" onclick="event.stopPropagation();openDateHolidays('${dateStr}')">${badgeIcon} ${jigEsc(dayHolidays[0].title)}${dayHolidays.length>1?` 외${dayHolidays.length-1}`:''}</span>`
         : '';
       const reminderStatus = isAdmin() ? getReminderStatusForDate(dateStr) : null; // V1.40.0
       const reminderBell = reminderStatus
@@ -8295,8 +8300,8 @@ function openDayListModal(dateStr, items){
       return `
         <div class="p-2.5 ${completed?'bg-slate-100':'bg-slate-50'} hover:bg-slate-100 rounded-lg flex items-start gap-2 cursor-pointer" onclick="if(seqSelectionMode){dayListSeqToggle(${dataAttr});return;}closeModal('modal-daylist');openScheduleModal('${mode}', ${dataAttr})">
           <div class="min-w-0 flex-1">
-            <p class="text-sm font-bold ${completed?'text-slate-400':'text-slate-800'} truncate">${locked?'':''}${judgeTag(s)}${delayed?'⚠️ ':''}${seqIcon(s)}${s.title}</p>
-            <p class="text-xs text-slate-500">${s.duration}일${s.owner?` · ${s.owner}`:''}${s.status?` · <span class="font-bold">${s.status}</span>`:''}${s.progressStatus?` · <span class="font-bold">${s.progressStatus}</span>`:''}</p>
+            <p class="text-sm font-bold ${completed?'text-slate-400':'text-slate-800'} truncate">${locked?'':''}${judgeTag(s)}${delayed?'⚠️ ':''}${seqIcon(s)}${jigEsc(s.title)}</p>
+            <p class="text-xs text-slate-500">${s.duration}일${s.owner?` · ${jigEsc(s.owner)}`:''}${s.status?` · <span class="font-bold">${jigEsc(s.status)}</span>`:''}${s.progressStatus?` · <span class="font-bold">${jigEsc(s.progressStatus)}</span>`:''}</p>
           </div>
         </div>`;
     }).join('');
@@ -10732,7 +10737,7 @@ function renderTimeline(){
       const dayHolidays = holidayEventSchedules.filter(s => isHolidayType(s) && isDateInRange(dStr, s.startDate, s.duration)); // V10.4: 📌 이벤트는 이벤트 줄로
       const badgeIcon = '🎌';
       const holidayBadge = dayHolidays.length>0
-        ? `<span class="text-[9px] font-bold text-rose-600 bg-white/80 rounded px-1 py-0.5 truncate max-w-[70px] cursor-pointer inline-block" title="${dayHolidays.map(h=>h.title).join(', ').replace(/"/g,'&quot;')}" onclick="event.stopPropagation();openDateHolidays('${dStr}', true)">${badgeIcon} ${dayHolidays[0].title}${dayHolidays.length>1?` 외${dayHolidays.length-1}`:''}</span>`
+        ? `<span class="text-[9px] font-bold text-rose-600 bg-white/80 rounded px-1 py-0.5 truncate max-w-[70px] cursor-pointer inline-block" title="${jigEsc(dayHolidays.map(h=>h.title).join(', '))}" onclick="event.stopPropagation();openDateHolidays('${dStr}', true)">${badgeIcon} ${jigEsc(dayHolidays[0].title)}${dayHolidays.length>1?` 외${dayHolidays.length-1}`:''}</span>`
         : '';
       const tlReminderStatus = isAdmin() ? getReminderStatusForDate(dStr) : null; // V1.40.0
       const tlReminderBell = tlReminderStatus
@@ -11065,11 +11070,11 @@ function renderTable(){
     tr.onclick=()=>{ if (swapState){ pickSwapTarget(s); return; } if (seqSelectionMode){ toggleSequenceSelection(s); return; } openScheduleModal(canEdit()?'edit':'view', s); };
     applySeqHighlight(tr, s, true); // V8.5
     const locked = isMasterSchedule(s);
-    const statusBadge = s.status ? `<span class="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold ${statusColors[s.status]||'bg-slate-100 text-slate-500'}">${s.status}</span>` : '';
+    const statusBadge = s.status ? `<span class="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold ${statusColors[s.status]||'bg-slate-100 text-slate-500'}">${jigEsc(s.status)}</span>` : '';
     tr.innerHTML = `
-      <td class="px-3 py-3 sm:px-5 sm:py-4"><div class="flex items-center gap-3"><div class="w-9 h-9 rounded-lg ${getBarColorClass(s, eq)} flex items-center justify-center text-white font-bold text-xs">${getTitleIconChar(s.title)}</div><span class="font-bold text-slate-800">${locked?'':''}${s.title}</span>${statusBadge}</div></td>
+      <td class="px-3 py-3 sm:px-5 sm:py-4"><div class="flex items-center gap-3"><div class="w-9 h-9 rounded-lg ${getBarColorClass(s, eq)} flex items-center justify-center text-white font-bold text-xs">${jigEsc(getTitleIconChar(s.title))}</div><span class="font-bold text-slate-800">${locked?'':''}${jigEsc(s.title)}</span>${statusBadge}</div></td>
       <td class="px-3 py-3 sm:px-5 sm:py-4"><span class="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-lg text-xs font-bold">${eq?eq.icon:''} ${eq?eq.name:'-'}</span></td>
-      <td class="hidden sm:table-cell px-3 py-3 sm:px-5 sm:py-4 text-center text-sm font-semibold">${s.owner||'-'}</td>
+      <td class="hidden sm:table-cell px-3 py-3 sm:px-5 sm:py-4 text-center text-sm font-semibold">${jigEsc(s.owner||'-')}</td>
       <td class="hidden sm:table-cell px-3 py-3 sm:px-5 sm:py-4 text-center"><span class="bg-indigo-50 text-indigo-600 px-2.5 py-1 rounded-full text-xs font-bold">${s.duration}일</span></td>
       <td class="px-3 py-3 sm:px-5 sm:py-4 text-right font-mono text-xs text-slate-500"><b>${s.startDate}</b> → ${fmtISO(end)}${slotBadge(s) ? `<div class="font-bold text-indigo-600">⏰${(parseInt(s.duration)||1) > 1 ? slotDayList(s).join('<br>') : slotBadge(s).slice(1).trim()}</div>` : ''}${vdTableBadges(s, fmtISO(end))}</td>
       <td class="px-3 py-3 sm:px-5 sm:py-4 text-center" onclick="event.stopPropagation()">
@@ -11127,10 +11132,10 @@ function renderDashDelayPanel(){
     const eq = getEq(s.eqId);
     return `<div class="dash-delay-item flex items-center justify-between gap-2 bg-white border border-rose-100 rounded-lg px-2.5 py-2 cursor-pointer hover:bg-rose-100/60" onclick="openScheduleModal(canEdit()?'edit':'view', ${attrJson(s)})">
       <div class="min-w-0">
-        <p class="text-xs font-bold text-slate-700 truncate">${eq?eq.icon:''} ${s.title}</p>
+        <p class="text-xs font-bold text-slate-700 truncate">${eq?eq.icon:''} ${jigEsc(s.title)}</p>
         <p class="text-[10px] text-slate-400">${s.startDate} · ${s.duration}일</p>
       </div>
-      <span class="dash-delay-badge text-[10px] font-black text-rose-600 bg-rose-100 px-2 py-1 rounded-full whitespace-nowrap">⚠️ ${getDelayBadgeText(s)}</span>
+      <span class="dash-delay-badge text-[10px] font-black text-rose-600 bg-rose-100 px-2 py-1 rounded-full whitespace-nowrap">⚠️ ${jigEsc(getDelayBadgeText(s))}</span>
     </div>`;
   }).join('');
 }
@@ -11143,7 +11148,7 @@ function renderDashPendingPanel(){
     const eq = getEq(s.eqId);
     return `<div class="flex items-center justify-between gap-2 bg-white border border-amber-100 rounded-lg px-2.5 py-2 cursor-pointer hover:bg-amber-100/60" onclick="openScheduleModal(canEdit()?'edit':'view', ${attrJson(s)})">
       <div class="min-w-0">
-        <p class="text-xs font-bold text-slate-700 truncate">${eq?eq.icon:''} ${s.title}</p>
+        <p class="text-xs font-bold text-slate-700 truncate">${eq?eq.icon:''} ${jigEsc(s.title)}</p>
         <p class="text-[10px] text-slate-400">오늘(${s.startDate.slice(5)}~) 종료 예정</p>
       </div>
       <span class="text-[10px] font-black text-amber-600 bg-amber-100 px-2 py-1 rounded-full whitespace-nowrap">확인 필요</span>
@@ -11161,7 +11166,7 @@ function renderDashboardReminders(){
   el.innerHTML = due.map(r=>`
     <div class="flex items-center justify-between gap-2 bg-white border border-indigo-100 rounded-lg px-2.5 py-2">
       <button onclick="openReminderMemo('${r.memoDate}')" class="text-left min-w-0 flex-1">
-        <p class="text-xs font-bold text-slate-700 truncate">🔔 ${r.memoTitle}</p>
+        <p class="text-xs font-bold text-slate-700 truncate">🔔 ${jigEsc(r.memoTitle)}</p>
         <p class="text-[10px] text-slate-400">${formatReminderDateLabel(r.reminderDate)}</p>
       </button>
       <button onclick="markReminderDoneAndRefresh('${r.memoId}','${r.reminderDate}')" class="text-[10px] font-bold bg-indigo-500 text-white px-2 py-1 rounded-lg hover:bg-indigo-600 whitespace-nowrap">확인함</button>
@@ -11700,6 +11705,7 @@ const JIG_DEFAULT_QTY = 2;
 let jigDraft = [];
 function jigNorm(v){ return String(v||'').trim().toUpperCase().replace(/\s+/g,' '); }
 function jigEsc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function jsArg(v){ return jigEsc(JSON.stringify(String(v==null?'':v))); } // V10.45: onclick 안에 글자를 넘길 때 — fn(${jsArg(값)}) (따옴표 포함)
 function getJigLimitList(){
   const cfg = schedules.find(s=>s.eqId===JIG_LIMIT_EQID && s.status!=='deleted');
   if (!cfg || !cfg.desc) return [];
@@ -12420,6 +12426,10 @@ function computeOptimizeRisks(from, to){ // V1.97.24: 리스크 계산만 분리
   const pool = schedules.filter(s=>s.status!=='deleted');
   const groups = { jig:[], sim:[], overlap:[], workday:[], resched:[], seq:[], moist:[], sample:[], room2:[] }; // V10.7: 🌡️ 2룸
   const seenOverlap = new Set(), seenMoist = new Set();
+  // V10.45: 지그·시뮬레이터 겹침은 '기간이 겹치는 일정'만 넘겨서 봄(전에는 일정마다 전체 일정을 다시 훑어 건수가 늘수록 급격히 느려짐)
+  //         겹침 조건은 findJigOnlyConflictsInPool·findSimConflictsInPool 안의 기간 조건과 같음 → 결과 동일
+  const ranges = pool.map(x=>{ const r = getJigCheckRange(x.eqId, x.startDate, x.duration); return { x, a: +r.start, b: +r.end }; });
+  const nearPool = sc=>{ const r = getJigCheckRange(sc.eqId, sc.startDate, sc.duration), a = +r.start, b = +r.end; return ranges.filter(o=>!(o.b < a || o.a > b)).map(o=>o.x); };
   list.forEach(s=>{
     const eq = getEq(s.eqId);
     if (isScheduleCompleted(s)) return;
@@ -12427,9 +12437,10 @@ function computeOptimizeRisks(from, to){ // V1.97.24: 리스크 계산만 분리
     // V9.49: 이미 지난 날은 점검하지 않음 — 시작이 지난 일정은 점검 시작일(from)부터 남은 기간만으로 지그·시뮬레이터 겹침을 봄
     const st0 = parseLocalDate(s.startDate), started = st0 < from;
     const sc = started ? { ...s, startDate: fmtISO(from), duration: Math.max(1, Math.round((optEndOf(s) - from)/86400000) + 1) } : s;
-    const j = findJigOnlyConflictsInPool(sc, s.id, pool.map(x=>sameId(x.id, s.id) ? sc : x));
+    const near = nearPool(sc); // 자기 자신은 아래 두 함수가 id로 제외
+    const j = findJigOnlyConflictsInPool(sc, s.id, near);
     if (j) groups.jig.push([s, `${j.group?`🔗공용 ${j.group} `:''}${j.spec?j.spec+' ':''}지그 ${j.limit}대${j.rented?` (반출 ${j.rented}대 반영)`:''} · 겹침 ${j.conflicts.length+1}건${j.conflicts.length?`:${jigConflictListText(j.conflicts)}`:''}`, j.conflicts.map(c=>c.id)]);
-    const m = findSimConflictsInPool(sc, s.id, pool.map(x=>sameId(x.id, s.id) ? sc : x));
+    const m = findSimConflictsInPool(sc, s.id, near);
     if (m) groups.sim.push([s, `${m.group?`🔗공용 ${m.group} `:''}${m.spec?m.spec+' ':''}시뮬레이터 ${m.limit}대 · 겹침 ${m.conflicts.length+1}건:${jigConflictListText(m.conflicts)}`, m.conflicts.map(c=>c.id)]);
     if (needsReschedule(s)) groups.resched.push([s, getDelayBadgeText(s)]);
     const st = parseLocalDate(s.startDate), en = optEndOf(s);
@@ -14490,7 +14501,7 @@ function drawDashChanges(rows){
     </div>
     <p class="text-[10px] font-bold text-slate-500 mb-1.5">주요 사유</p>
     <div class="space-y-1.5">${top.map(([k,n])=>`<div class="flex items-center gap-2">
-      <span class="text-[10px] font-bold text-slate-600 w-32 truncate" title="${k.replace(/"/g,'&quot;')}">${jigEsc(k)}</span>
+      <span class="text-[10px] font-bold text-slate-600 w-32 truncate" title="${jigEsc(k)}">${jigEsc(k)}</span>
       <div class="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full bg-indigo-400 rounded-full" style="width:${Math.round(n/max*100)}%"></div></div>
       <span class="text-[10px] font-black text-slate-500 w-8 text-right">${n}</span></div>`).join('')}</div>`;
 }
@@ -14507,7 +14518,7 @@ function renderDashNoArrival(){ // V3.2: 지연·미입고 카드 위 한 줄 �
   const avg = waiting.length ? Math.round(waiting.reduce((n,s)=>n+vdDayDiff(s.startDate, today),0)/waiting.length) : 0;
   const rate = Math.round(resched/delayed.length*100);
   box.innerHTML = `<div class="dash-delay-chips flex flex-wrap gap-1.5 text-[10px] font-bold">
-    <span class="bg-white border border-rose-100 rounded-full px-2 py-0.5 text-rose-600">이번 달 ${delayed.length}건 (${Object.entries(byType).map(([k,n])=>`${k} ${n}`).join(' · ')})</span>
+    <span class="bg-white border border-rose-100 rounded-full px-2 py-0.5 text-rose-600">이번 달 ${delayed.length}건 (${Object.entries(byType).map(([k,n])=>`${jigEsc(k)} ${n}`).join(' · ')})</span>
     <span class="bg-white border border-rose-100 rounded-full px-2 py-0.5 ${rate>=80?'text-emerald-600':'text-amber-600'}">재일정 수립률 ${rate}%</span>
     ${waiting.length ? `<span class="bg-white border border-rose-100 rounded-full px-2 py-0.5 text-amber-600">대기 평균 D+${avg}</span>` : ''}
   </div>`;
@@ -14814,7 +14825,7 @@ async function fetchAndRenderHistory(sch){
     listEl.innerHTML = res.data.map((h,i) => `
       <div class="text-xs bg-slate-50 rounded-lg p-2.5">
         <div class="flex justify-between text-[10px] text-slate-400 font-semibold mb-1">
-          <span>${h.changedBy||'-'}</span><span>${fmtHistoryTime(h.changedAt)}</span>
+          <span>${jigEsc(h.changedBy||'-')}</span><span>${fmtHistoryTime(h.changedAt)}</span>
         </div>
         ${histDiffHtml(h.oldSummary, h.newSummary)}
         <div id="hist-reason-${i}" class="mt-1 flex items-start gap-1.5">
@@ -15636,7 +15647,7 @@ function openDedupeMasterModal(){
         <input type="checkbox" class="dedupe-item-checkbox w-4 h-4 mt-0.5 shrink-0" checked value="${d.manual.id}">
         <span class="text-xs">
           <span class="font-bold text-slate-700">${eq?eq.icon:''} ${eq?eq.name:''} · ${d.manual.startDate} (${d.manual.duration}일)</span><br>
-          <span class="text-slate-500">${d.manual.title}</span><br>
+          <span class="text-slate-500">${jigEsc(d.manual.title)}</span><br>
           <span class="text-[10px] text-rose-400 font-bold">🔒 원본시트 자동연동 항목과 일치 — 이 앱 등록분만 삭제됩니다</span>
         </span>
       </label>`;
@@ -15894,7 +15905,7 @@ function renderSequenceGroupList(){
       <div class="flex items-center justify-between gap-2 flex-wrap">
         <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
           <span class="text-base font-black text-indigo-600 shrink-0">${no}</span>
-          <span class="seq-group-name text-sm font-bold text-slate-700 truncate">${g.name || '(이름 없음)'}</span>
+          <span class="seq-group-name text-sm font-bold text-slate-700 truncate">${jigEsc(g.name || '(이름 없음)')}</span>
           <button type="button" onclick="startRenameSequenceGroup('${g.groupId}')" class="text-slate-300 hover:text-indigo-500 text-[11px] shrink-0" title="이름 수정">✏️</button>
           <span class="text-slate-400 font-semibold text-[11px] whitespace-nowrap">· 최대간격 ${g.maxGapDays}일 · ${members.length}단계</span>
         </div>
@@ -15995,7 +16006,7 @@ function renderSequenceSelectionBar(){
   document.getElementById('seq-selection-chips').innerHTML = seqEditorMembers.map(m=>{
     const eq = getEq(m.eqId);
     return `<span class="flex items-center gap-1 text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-100 rounded-lg px-2 py-1 whitespace-nowrap">
-      ${eq?eq.icon:''} ${m.title} · ${m.startDate}
+      ${eq?eq.icon:''} ${jigEsc(m.title)} · ${m.startDate}
       <button type="button" onclick="toggleSequenceSelection({id:'${m.scheduleId}'})" class="text-indigo-400 hover:text-indigo-700 font-black ml-0.5">✕</button>
     </span>`;
   }).join('') || `<span class="text-[11px] text-slate-400 font-semibold">계획표에서 시험 막대를 클릭해 선택하세요.</span>`;
@@ -16042,7 +16053,7 @@ function renderSequenceMemberList(){
     const eq = getEq(m.eqId);
     return `<div class="flex items-center gap-2 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5">
       <span class="text-[10px] font-black text-slate-400 w-4">${i+1}</span>
-      <span class="flex-1 text-[11px] font-bold text-slate-700 truncate">${m.isMaster?'':''}${eq?eq.icon:''} ${m.title} <span class="text-slate-400 font-semibold">· ${m.startDate} (${m.duration}일)</span></span>
+      <span class="flex-1 text-[11px] font-bold text-slate-700 truncate">${m.isMaster?'':''}${eq?eq.icon:''} ${jigEsc(m.title)} <span class="text-slate-400 font-semibold">· ${m.startDate} (${m.duration}일)</span></span>
       <button type="button" onclick="moveSequenceMember(${i},-1)" class="text-slate-400 hover:text-slate-700 text-xs font-bold px-1">▲</button>
       <button type="button" onclick="moveSequenceMember(${i},1)" class="text-slate-400 hover:text-slate-700 text-xs font-bold px-1">▼</button>
       <button type="button" onclick="removeSequenceMember(${i})" class="text-rose-400 hover:text-rose-600 text-xs font-bold px-1">✕</button>
@@ -16209,8 +16220,8 @@ function renderAdminRequests(){
     html += `<div class="space-y-2 mb-5">` + pending.map(r=>`
       <div class="p-3 bg-amber-50 border border-amber-100 rounded-xl flex items-center justify-between gap-3">
         <div>
-          <p class="text-sm font-bold text-slate-800">${r.name} <span class="text-slate-400 font-normal text-xs">(${r.username})</span></p>
-          <p class="text-xs text-slate-500">${r.message || '(사유 없음)'}</p>
+          <p class="text-sm font-bold text-slate-800">${jigEsc(r.name)} <span class="text-slate-400 font-normal text-xs">(${jigEsc(r.username)})</span></p>
+          <p class="text-xs text-slate-500">${jigEsc(r.message || '(사유 없음)')}</p>
         </div>
         <div class="flex gap-1.5 shrink-0">
           <button onclick="resolvePermissionRequest('${r.id}','approved')" class="bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg">승인</button>
@@ -16223,7 +16234,7 @@ function renderAdminRequests(){
   if (resolved.length===0) html += `<p class="text-xs text-slate-400">이력이 없습니다.</p>`;
   else html += `<div class="space-y-1.5">` + resolved.map(r=>`
       <div class="p-2.5 bg-slate-50 rounded-lg text-xs flex justify-between">
-        <span class="font-semibold text-slate-600">${r.name} (${r.username})</span>
+        <span class="font-semibold text-slate-600">${jigEsc(r.name)} (${jigEsc(r.username)})</span>
         <span class="font-bold ${r.status==='approved'?'text-emerald-500':'text-rose-400'}">${r.status==='approved'?'승인됨':'거절됨'}</span>
       </div>`).join('') + `</div>`;
 
@@ -16251,16 +16262,16 @@ function renderAdminUsers(){
     return `
       <div class="p-3 bg-slate-50 rounded-xl flex items-center justify-between gap-3">
         <div>
-          <p class="text-sm font-bold text-slate-800">${u.name} <span class="text-slate-400 font-normal text-xs">(${u.username})</span> ${isSelf?'<span class="text-[10px] text-indigo-500 font-bold">・나</span>':''}</p>
+          <p class="text-sm font-bold text-slate-800">${jigEsc(u.name)} <span class="text-slate-400 font-normal text-xs">(${jigEsc(u.username)})</span> ${isSelf?'<span class="text-[10px] text-indigo-500 font-bold">・나</span>':''}</p>
           <p class="text-xs text-slate-500">${roleLabel}</p>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
-          <select ${isSelf?'disabled':''} onchange="changeUserRole('${u.username}', this.value)" class="text-xs font-bold border border-slate-200 rounded-lg px-2 py-1.5 bg-white">
+          <select ${isSelf?'disabled':''} onchange="changeUserRole(${jsArg(u.username)}, this.value)" class="text-xs font-bold border border-slate-200 rounded-lg px-2 py-1.5 bg-white">
             <option value="viewer" ${u.role==='viewer'?'selected':''}>뷰어</option>
             <option value="editor" ${u.role==='editor'?'selected':''}>편집자</option>
             <option value="admin" ${u.role==='admin'?'selected':''}>관리자</option>
           </select>
-          ${isSelf? '' : `<button onclick="deleteUserConfirm('${u.username}')" class="text-slate-400 hover:text-rose-500 text-sm px-1">🗑️</button>`}
+          ${isSelf? '' : `<button onclick="deleteUserConfirm(${jsArg(u.username)})" class="text-slate-400 hover:text-rose-500 text-sm px-1">🗑️</button>`}
         </div>
       </div>`;
   }).join('') + `</div>`;
@@ -16564,11 +16575,23 @@ function cleanMemoStyles(root, unwrap){
   });
 }
 function cleanMemoHtmlString(html){
-  if (!html || !/style=|<font/i.test(html)) return html;
+  if (!html || !/</.test(html)) return html;
   const t = document.createElement('template');
   t.innerHTML = html;
-  cleanMemoStyles(t.content, true);
+  const removed = stripMemoCode(t.content), styled = /style=|<font/i.test(html);
+  if (!removed && !styled) return html; // 지운 것이 없으면 원문 그대로
+  if (styled) cleanMemoStyles(t.content, true);
   return t.innerHTML;
+}
+// V10.45: 메모 본문에서 실행되는 코드만 제거(글자·표·색·이미지는 그대로) — 지운 개수를 돌려줌
+function stripMemoCode(root){
+  let n = 0;
+  root.querySelectorAll('script,iframe,object,embed,svg,math,link,meta,base,noscript,template').forEach(el=>{ el.remove(); n++; });
+  root.querySelectorAll('*').forEach(el=>[...el.attributes].forEach(a=>{
+    const v = a.value.replace(/[\u0000-\u0020]/g, '');
+    if (/^on/i.test(a.name) || a.name.toLowerCase() === 'srcdoc' || (/^(href|src|action|formaction|xlink:href)$/i.test(a.name) && /^(javascript|vbscript|data:text\/html)/i.test(v))){ el.removeAttribute(a.name); n++; }
+  }));
+  return n;
 }
 let memoStyleCleanTimer = null, memoComposing = false; // V9.88: 한글 조합 중에는 본문을 건드리지 않음
 document.addEventListener('compositionstart', e=>{ if (e.target && e.target.id === 'memo-content') memoComposing = true; }, true);
@@ -16670,7 +16693,7 @@ function insertMemoTable(){
 
 function stripHtml(html){
   const d = document.createElement('div');
-  d.innerHTML = html || '';
+  d.innerHTML = cleanMemoHtmlString(html || '');
   return d.textContent || d.innerText || '';
 }
 
@@ -17525,7 +17548,7 @@ function renderMemoImagePreviews(){
   const wrap = document.getElementById('memo-image-previews');
   const existing = existingMemoImageUrls.map((url, i) => `
     <div class="relative">
-      <img src="${toDriveThumbnailUrl(url)}" class="w-16 h-16 object-cover rounded-lg border border-slate-200">
+      <img src="${jigEsc(toDriveThumbnailUrl(url))}" class="w-16 h-16 object-cover rounded-lg border border-slate-200">
       <button onclick="removeMemoImage(${i}, true)" class="absolute -top-1.5 -right-1.5 bg-rose-500 text-white rounded-full w-4 h-4 text-[10px] flex items-center justify-center">✕</button>
     </div>`).join('');
   const pending = pendingMemoImages.map((img, i) => `
@@ -17591,7 +17614,7 @@ function populateMemoCategorySelect(){
   const sel = document.getElementById('memo-category');
   if (!sel) return;
   const current = sel.value;
-  sel.innerHTML = memoCategories.map(c=>`<option value="${c.name}">${c.icon||'📎'} ${c.name}</option>`).join('');
+  sel.innerHTML = memoCategories.map(c=>`<option value="${jigEsc(c.name)}">${jigEsc(c.icon||'📎')} ${jigEsc(c.name)}</option>`).join('');
   if (memoCategories.some(c=>c.name===current)) sel.value = current;
 }
 
@@ -17607,17 +17630,17 @@ function renderMemoCard(m){
   let images = [];
   try { images = JSON.parse(m.images || '[]'); } catch(e){ images = []; }
   const imagesHtml = images.length>0
-    ? `<div class="flex flex-wrap gap-1.5 mt-2">${images.map(url=>`<img src="${toDriveThumbnailUrl(url)}" onclick="window.open('${url}','_blank')" class="w-14 h-14 object-cover rounded-lg border border-amber-200 cursor-pointer">`).join('')}</div>`
+    ? `<div class="flex flex-wrap gap-1.5 mt-2">${images.map(url=>`<img src="${jigEsc(toDriveThumbnailUrl(url))}" onclick="window.open(${jsArg(url)},'_blank')" class="w-14 h-14 object-cover rounded-lg border border-amber-200 cursor-pointer">`).join('')}</div>`
     : '';
   const category = m.category || '기타';
   const catMeta = getMemoCategoryMeta(category);
-  const categoryBadge = `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${catMeta.colorClass}">${catMeta.icon} ${category}</span>`;
+  const categoryBadge = `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${catMeta.colorClass}">${jigEsc(catMeta.icon)} ${jigEsc(category)}</span>`;
   return `
       <div class="p-3 bg-amber-50 border border-amber-100 rounded-xl">
         <div class="flex justify-between items-start gap-2">
           <div>
             <div class="flex items-center gap-1.5 mb-1">${categoryBadge}<span class="text-[10px] text-slate-400">${m.date}</span></div>
-            <p class="text-sm font-bold text-slate-800">${m.title}</p>
+            <p class="text-sm font-bold text-slate-800">${jigEsc(m.title)}</p>
           </div>
           <div class="flex gap-1 shrink-0">
             <button onclick="memoScreenshotById('${String(m.id).replace(/'/g,'')}')" title="📸 이 메모 스크린샷" class="text-slate-400 hover:text-emerald-600 text-xs">📸</button>
@@ -17627,7 +17650,7 @@ function renderMemoCard(m){
         </div>
         <div class="text-xs text-slate-600 mt-1 memo-rich-content">${cleanMemoHtmlString(m.content||'')}</div>
         ${imagesHtml}
-        <p class="text-[10px] text-slate-400 mt-2">${m.createdBy||''} · ${(m.updatedAt||m.createdAt||'').replace('T',' ').slice(0,16)}</p>
+        <p class="text-[10px] text-slate-400 mt-2">${jigEsc(m.createdBy||'')} · ${(m.updatedAt||m.createdAt||'').replace('T',' ').slice(0,16)}</p>
       </div>`;
 }
 
@@ -17829,7 +17852,7 @@ async function deleteMemoEntry(id){
 /* ---------- V1.40.0: 메모 리마인드 ---------- */
 function stripHtmlToText(html){
   const tmp = document.createElement('div');
-  tmp.innerHTML = html || '';
+  tmp.innerHTML = cleanMemoHtmlString(html || '');
   return tmp.innerText || tmp.textContent || '';
 }
 
@@ -17997,7 +18020,7 @@ function renderReminderBanner(){
     <div class="bg-white border border-rose-100 rounded-lg px-2.5 py-2">
       <button onclick="openReminderMemo('${r.memoDate}')" class="text-left block w-full mb-1.5">
         <span class="text-[10px] font-bold text-rose-500">${formatReminderDateLabel(r.reminderDate)}</span>
-        <span class="text-xs font-bold text-slate-700 truncate block">${r.memoTitle}</span>
+        <span class="text-xs font-bold text-slate-700 truncate block">${jigEsc(r.memoTitle)}</span>
       </button>
       <button onclick="markReminderDoneAndRefresh('${r.memoId}','${r.reminderDate}')" class="w-full text-[11px] font-bold bg-rose-500 text-white px-2.5 py-1.5 rounded-lg hover:bg-rose-600">확인함</button>
     </div>`).join('');
@@ -18088,7 +18111,7 @@ function renderMemoCategoryManageList(){
     const colorClass = CATEGORY_COLOR_PALETTE[c.color]||CATEGORY_COLOR_PALETTE.slate;
     return `
       <div class="flex items-center justify-between p-2 bg-slate-50 rounded-lg">
-        <span class="text-xs font-bold px-2 py-1 rounded ${colorClass}">${c.icon||'📎'} ${c.name}</span>
+        <span class="text-xs font-bold px-2 py-1 rounded ${colorClass}">${jigEsc(c.icon||'📎')} ${jigEsc(c.name)}</span>
         <div class="flex gap-1.5">
           <button onclick='editMemoCategoryEntry(${attrJson(c)})' class="text-slate-400 hover:text-indigo-600 text-xs">✏️</button>
           <button onclick="deleteMemoCategoryEntry('${c.id}')" class="text-slate-400 hover:text-rose-500 text-xs">🗑️</button>
@@ -18162,7 +18185,7 @@ function renderMemoCategoryFilterPills(){
   wrap.innerHTML = cats.map(c=>{
     const label = c==='all' ? '전체' : `${getMemoCategoryMeta(c).icon} ${c}`;
     const active = memoCategoryFilter===c;
-    return `<button onclick="setMemoCategoryFilter('${c}')" class="text-[11px] font-bold px-2.5 py-1 rounded-full border transition-all ${active?'bg-amber-500 text-white border-amber-500':'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'}">${label}</button>`;
+    return `<button onclick="setMemoCategoryFilter(${jsArg(c)})" class="text-[11px] font-bold px-2.5 py-1 rounded-full border transition-all ${active?'bg-amber-500 text-white border-amber-500':'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'}">${jigEsc(label)}</button>`;
   }).join('');
 }
 
