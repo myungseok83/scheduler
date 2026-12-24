@@ -29,7 +29,8 @@ jobs:
             if [ "$ID" = "$APP" ]; then echo "유지(웹앱 주소) $REST"
             elif [ "$ID" = "$DID" ]; then echo "유지(배포용 주소) $REST"
             elif [[ "$REST" == @HEAD* ]]; then echo "유지(편집기 시험용) $REST"
-            elif [ "$MODE" = delete ]; then clasp undeploy "$ID" </dev/null >/dev/null 2>&1 && echo "삭제함 $REST" || echo "삭제 실패 $REST"
+            elif [ "$MODE" = delete ]; then echo "삭제 시도 $REST → $(clasp undeploy "$ID" </dev/null 2>&1 | sed -E 's/AKfy[A-Za-z0-9_-]+/(숨김)/g' | tr '\n' ' ')"; sleep 3
             else echo "삭제 대상 $REST"; fi
           done < list.txt
+          sleep 20
           echo "남은 배포 수: $(clasp deployments | grep -cE '^- ')"
