@@ -1,0 +1,35 @@
+# 한 번만 쓰는 작업: 지금 쓰는 주소를 뺀 예전 Apps Script 배포 삭제 (MODE: list = 목록만, delete = 삭제)
+name: Cleanup old GAS deployments
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cleanup-old-deployments.yml']
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - env:
+          MODE: list
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          GAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID }}
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+        run: |
+          set -eo pipefail
+          npm i -g @google/clasp@2.4.2 >/dev/null
+          echo "$CLASPRC_JSON" > ~/.clasprc.json
+          mkdir w && cd w && clasp clone "$GAS_SCRIPT_ID" >/dev/null
+          APP="AKfycbzWTx0jmhri2m3T_M_OtXDg8bMbTZwNt1NUTdU2oLMl8RNS8lzUTl5rVu78nIygDO8QrA"
+          DID=$(echo "$GAS_DEPLOYMENT_ID" | tr -d '[:space:]' | sed -E 's#.*/s/([^/]+).*#\1#')
+          clasp deployments | grep -E '^- ' > list.txt
+          grep -qF -- "- $APP " list.txt || { echo "지금 쓰는 주소가 목록에 없어 중단"; exit 1; }
+          grep -qF -- "- $DID " list.txt || { echo "배포용 주소가 목록에 없어 중단"; exit 1; }
+          while read -r _ ID REST; do
+            if [ "$ID" = "$APP" ]; then echo "유지(웹앱 주소) $REST"
+            elif [ "$ID" = "$DID" ]; then echo "유지(배포용 주소) $REST"
+            elif [[ "$REST" == @HEAD* ]]; then echo "유지(편집기 시험용) $REST"
+            elif [ "$MODE" = delete ]; then clasp undeploy "$ID" </dev/null >/dev/null 2>&1 && echo "삭제함 $REST" || echo "삭제 실패 $REST"
+            else echo "삭제 대상 $REST"; fi
+          done < list.txt
+          echo "남은 배포 수: $(clasp deployments | grep -cE '^- ')"
