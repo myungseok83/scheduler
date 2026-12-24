@@ -1,7 +1,13 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.27
+ * VERSION: V9.28
+ * - [안전] 동시 수정 확인 — 저장·삭제 요청에 '고치기 전 내용(_base)'이 오면 지금 시트 내용과 비교(웹앱 V10.46)
+ *   · 그 사이 다른 사람이 바꿨으면 저장하지 않고 status 'conflict'와 현재 내용을 돌려줌 → 웹앱이 물어보고, 그래도 저장이면 _force로 다시 보냄
+ *   · 진행상태·보호·소요시간처럼 내가 안 바꾼 칸은 시트의 최신 값을 그대로 둠 · _base가 없는 예전 웹앱 요청은 전과 같이 처리
+ *   · 🔒 원본 일정: 기간·내용이 그 사이 바뀐 경우도 같은 방식으로 알림
+ * - [설정] 습기 방치 챔버 설정을 '계획마다 한 줄' 형식도 읽음 · 설정 레코드(…_config)는 출력 대상에서 모두 제외
+ * [V9.27]
  * - [출력] 💧 습기시험 전 방치가 다른 시험·사용불가와 겹치면 빈 환경챔버로 자동 이동(웹앱 V10.29와 같은 규칙, 2026-12-22부터)
  *   · 옮긴 칸에는 '↪ 8호 사용 중이라 이동', 빈 챔버가 없거나 직접 고른 챔버가 겹치면 '⚠️ 다른 일정과 겹침' 표시
  * [V9.26]
@@ -638,7 +644,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.27';
+const GAS_VERSION = 'V9.28';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -2243,6 +2249,39 @@ function handleBulkAddSchedules(body) {
   return { status: 'success', added: rows.length, skipped: skipped };
 }
 
+// V9.28: 동시 수정 확인 — base(고치기 전) · mine(저장하려는 것) · cur(지금 시트) 비교
+const CONFLICT_MAIN = ['title', 'eqId', 'startDate', 'duration', 'owner', 'desc'];
+const CONFLICT_SUB = ['progressStatus', 'protected', 'protectReason', 'dailyHours', 'rescheduled', 'shiftOverride'];
+function conflictNorm(f, v) {
+  if (f === 'protected' || f === 'rescheduled') return String(v).toUpperCase() === 'TRUE' ? '1' : '';
+  if (f === 'duration') return String(parseInt(v) || 1);
+  const s = (v === undefined || v === null) ? '' : String(v).replace(/\r\n/g, '\n').trim();
+  if (f === 'startDate') return s.slice(0, 10);
+  if (f === 'progressStatus') return s || '진행';
+  return (s !== '' && s.length < 16 && !isNaN(Number(s))) ? String(Number(s)) : s; // 시트가 숫자로 바꿔 저장한 글자(예: '01')
+}
+function scheduleRowObject(headers, row) { // readAll()과 같은 모양으로
+  const tz = Session.getScriptTimeZone(), o = {};
+  headers.forEach(function (h, i) { const v = row[i]; o[h] = v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v; });
+  o.id = String(o.id);
+  return o;
+}
+function findSaveConflict(base, mine, cur) { // → { fields:[겹친 칸], keep:[시트 값을 그대로 둘 칸] }
+  const fields = [], keep = [];
+  const main = /(_config|^result_review)$/.test(String(cur.eqId)) ? ['desc'] : CONFLICT_MAIN; // 설정·결과 리뷰는 내용만
+  main.forEach(function (f) {
+    const c = conflictNorm(f, cur[f]);
+    if (c !== conflictNorm(f, base[f]) && !(mine && c === conflictNorm(f, mine[f]))) fields.push(f);
+  });
+  if (mine) CONFLICT_SUB.forEach(function (f) {
+    if (mine[f] === undefined) return;
+    const c = conflictNorm(f, cur[f]), b = conflictNorm(f, base[f]), m = conflictNorm(f, mine[f]);
+    if (c === b || c === m) return;
+    if (m === b) keep.push(f); else fields.push(f);
+  });
+  return { fields: fields, keep: keep };
+}
+
 function handleSaveSchedule(body) {
   const s = body.schedule;
   if (!s || !s.id) return { status: 'fail', message: '잘못된 요청입니다.' };
@@ -2277,6 +2316,14 @@ function handleSaveSchedule(body) {
       break;
     }
   }
+  let keptValues = null;
+  if (body._base && !body._force) { // V9.28: 동시 수정 확인
+    if (rowIndex === -1) return { status: 'conflict', kind: 'deleted', message: '다른 사람이 먼저 삭제한 일정입니다.' };
+    const cur = scheduleRowObject(headers, data[rowIndex - 1]);
+    const cf = findSaveConflict(body._base, s, cur);
+    if (cf.fields.length) return { status: 'conflict', kind: 'changed', fields: cf.fields, current: cur, message: '다른 사람이 먼저 바꾼 일정입니다.' };
+    cf.keep.forEach(function (f) { s[f] = undefined; (keptValues = keptValues || {})[f] = (f === 'protected' || f === 'rescheduled') ? conflictNorm(f, cur[f]) === '1' : f === 'dailyHours' ? (cur[f] === '' ? null : Number(cur[f])) : cur[f]; });
+  }
   // 수정 모달은 progressStatus를 보내지 않으므로, 기존 값을 그대로 유지 (신규는 '진행' 기본값)
   const progressStatus = s.progressStatus || existingProgressStatus || '진행';
   // V1.29.0: protected/protectReason — 클라이언트가 값을 보내면 그 값을, 안 보내면(다른 경로로 저장되는 경우) 기존 값을 유지
@@ -2301,7 +2348,7 @@ function handleSaveSchedule(body) {
   if (hoursCol > -1) sh.getRange(rowIndex, hoursCol + 1).setValue(hoursVal);
   if (rescheduledCol > -1) sh.getRange(rowIndex, rescheduledCol + 1).setValue(rescheduledVal);
   if (shiftCol > -1) sh.getRange(rowIndex, shiftCol + 1).setValue(shiftVal);
-  return { status: 'success' };
+  return keptValues ? { status: 'success', kept: keptValues } : { status: 'success' };
 }
 
 // V1.29.0: 🔒 마스터(자동연동) 일정의 "밀리면 안 됨(보호)" 표시 — id 대신 안정 키(eqId+rawContent)로 저장
@@ -2535,7 +2582,13 @@ function handleDeleteSchedule(body) {
   const sh = schedulesSheet();
   const data = sh.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
-    if (String(data[i][0]) === String(body.id)) { sh.deleteRow(i + 1); break; }
+    if (String(data[i][0]) === String(body.id)) {
+      if (body._base && !body._force) { // V9.28: 그 사이 바뀐 일정이면 지우기 전에 물어봄
+        const cur = scheduleRowObject(data[0], data[i]), cf = findSaveConflict(body._base, null, cur);
+        if (cf.fields.length) return { status: 'conflict', kind: 'changed', fields: cf.fields, current: cur, message: '다른 사람이 먼저 바꾼 일정입니다.' };
+      }
+      sh.deleteRow(i + 1); break;
+    }
   }
   return { status: 'success' };
 }
@@ -2962,6 +3015,12 @@ function readLocalMaster() {
   return out;
 }
 
+function localMasterRowNow(sh, id) { // V9.28: '원본일정(웹앱)'의 그 줄 하나만 읽음(없거나 지워졌으면 null)
+  const m = String(id || '').match(/^master_(\d+)$/), r = m ? parseInt(m[1], 10) : 0;
+  if (r < 3 || r > sh.getLastRow()) return null;
+  return parseMasterRow(sh.getRange(r, 1, 1, 6).getValues()[0], r - 1, Session.getScriptTimeZone());
+}
+
 // ---------------- 원본 반영 대기열 ----------------
 function queueSheet() {
   return getOrCreateSheet(SHEET_ORIGINAL_QUEUE, ['qid', 'createdAt', 'action', 'body', 'state', 'tries', 'result', 'doneAt']);
@@ -3086,8 +3145,16 @@ function handleLocalAction(action, body) {
     const origRaw = orig.rawContent != null ? orig.rawContent : orig.desc;
     const newRaw = normalizeCellText(buildAppInputContent(s));
     const moved = (s.startDate !== orig.startDate) || (parseInt(s.duration) !== parseInt(orig.duration)) || (s.eqId !== orig.eqId);
+    const now = localMasterRowNow(local, orig.id); // V9.28: 동시 수정 확인(기간만 바뀐 경우는 아래 내용 비교로 안 걸러짐)
+    const sameRow = now && now.eqId === orig.eqId && now.startDate === String(orig.startDate) && normalizeCellText(now.rawContent) === normalizeCellText(origRaw);
+    if (sameRow && now.duration !== (parseInt(orig.duration) || 1) && now.duration !== (parseInt(s.duration) || 1))
+      return { status: 'conflict', kind: 'changed', fields: ['duration'], current: now, message: '다른 사람이 먼저 바꾼 일정입니다.' };
     const n = patchMasterSnapshot({ id: orig.id, eqId: orig.eqId, startDate: orig.startDate, rawContent: origRaw },
       { eqId: s.eqId, startDate: s.startDate, duration: s.duration, rawContent: newRaw }, local);
+    if (!n && now && !sameRow) { // 같은 줄이 있는데 내용이 달라짐
+      const ch = CONFLICT_MAIN.filter(function (f) { return conflictNorm(f, now[f]) !== conflictNorm(f, orig[f]); });
+      return { status: 'conflict', kind: 'changed', fields: ch, current: now, message: '다른 사람이 먼저 바꾼 일정입니다.' };
+    }
     if (!n) return { status: 'fail', message: '웹앱 원본에서 이 일정을 찾지 못했습니다. 🔄 새로고침 후 다시 시도해주세요.' };
     try { migrateMasterKeys(orig.eqId, origRaw, s.eqId, newRaw); } catch (e) {}
     enqueueMirror(action, body);
@@ -3379,7 +3446,7 @@ function collectExportData() {
   masters.forEach(function (m) { const o = norm(m, 'master'); if (o) items.push(o); });
   apps.forEach(function (s) {
     const eq = String(s.eqId || '');
-    if (eq === 'attendance_config' || eq === 'hm_storage_config' || eq === 'sample_supply_config' || eq === 'attach_config' || eq === 'view_pref_config' || eq === 'rel_pref_config' || eq === 'rel_manual') return; // V9.25: 보기 설정 제외 // V9.4 / V9.6: 설정·첨부 레코드는 출력 안 함
+    if (/_config$/.test(eq) || eq === 'rel_manual') return; // V9.28: 설정·첨부 레코드(…_config)와 신뢰성 직접 작성 이력은 출력 안 함
     const o = norm(s, 'app'); if (!o) return;
     if (eq === 'holiday') { holidays.push(o); return; }
     if (eq === 'event') { events.push(o); return; }
@@ -3433,7 +3500,11 @@ function hmDayNo(d) { return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), 
 function addHumidityStorageVirtuals(items, apps) {
   const plans = [], busy = {};
   let ov = {}; // V9.4: { '습기장비|시작일|제목': {e,p,l} }
-  try { const c = (apps || []).filter(function (a) { return String(a.eqId) === 'hm_storage_config' && a.status !== 'deleted'; })[0]; if (c && c.desc) ov = JSON.parse(c.desc) || {}; } catch (e) { ov = {}; }
+  try { // V9.28: 예전(한 칸에 전부) + 새 형식(계획마다 한 줄 {k,v}, v가 null이면 지움)
+    const hs = (apps || []).filter(function (a) { return String(a.eqId) === 'hm_storage_config' && a.status !== 'deleted' && a.desc; });
+    hs.forEach(function (a) { if (String(a.id) === 'hm_storage_config') ov = JSON.parse(a.desc) || {}; });
+    hs.forEach(function (a) { if (String(a.id) === 'hm_storage_config') return; const o = JSON.parse(a.desc); if (o && o.k) { if (o.v) ov[o.k] = o.v; else delete ov[o.k]; } });
+  } catch (e) {}
   const tz = Session.getScriptTimeZone();
   const off = { '미입고': 1, '검증지연': 1, '지연': 1, '계획취소': 1 }; // V9.14: 계획취소
   const envs = {}; EXPORT_EQUIPMENTS.forEach(function (e) { if (e[0].indexOf('env_') === 0) envs[e[0]] = 1; });
