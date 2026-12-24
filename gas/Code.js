@@ -1,7 +1,9 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.29
+ * VERSION: V9.30
+ * - [안전] 처음 등록하는 기록(_new)인데 그 사이 다른 사람이 이미 등록했으면 덮어쓰지 않고 알림(웹앱 V10.50: NG 후속·항목별 판정 등)
+ * [V9.29]
  * - [보안] 서버가 요청마다 로그인과 권한을 확인(웹앱 V10.47)
  *   · 로그인하면 출입증(토큰, 60일)을 발급 → 출입증이 없으면 읽기·저장 모두 거절 · 권한은 매번 Users 시트의 현재 값으로 판단
  *   · 관리자만: 회원 권한·삭제·비밀번호 초기화·권한 요청 처리, 판정, 메모/분류, 일괄 등록 / 편집자: 그 밖의 저장 / 뷰어: 읽기 + 본인 근태·본인 보기 설정
@@ -652,7 +654,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.29';
+const GAS_VERSION = 'V9.30';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -2410,6 +2412,10 @@ function handleSaveSchedule(body) {
     }
   }
   let keptValues = null;
+  if (body._new && !body._force && rowIndex !== -1) { // V9.30: 새 기록인 줄 알았는데 이미 있음
+    const cur = scheduleRowObject(headers, data[rowIndex - 1]);
+    if (conflictNorm('desc', cur.desc) !== conflictNorm('desc', s.desc)) return { status: 'conflict', kind: 'changed', fields: ['desc'], current: cur, message: '다른 사람이 먼저 등록했습니다.' };
+  }
   if (body._base && !body._force) { // V9.28: 동시 수정 확인
     if (rowIndex === -1) return { status: 'conflict', kind: 'deleted', message: '다른 사람이 먼저 삭제한 일정입니다.' };
     const cur = scheduleRowObject(headers, data[rowIndex - 1]);
