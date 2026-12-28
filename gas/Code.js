@@ -1,7 +1,10 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.32
+ * VERSION: V9.33
+ * - [출력] 판정 결과를 출력시트에 표시하지 않음(제목 앞 [OK]/[NG]와 메모의 판정·사유 삭제)
+ * - [사진] deleteImages: 웹앱에서 뺀 사진을 드라이브 휴지통으로(웹앱 V10.58) — '시험스케줄_메모이미지' 폴더의 일정·판정·이력 사진이고, 다른 기록·메모에서 쓰지 않을 때만
+ * [V9.32]
  * - [출력] 월별 계획표 장비 순서 변경(웹앱 V10.54와 같음): 근태 아래 스캐너 · CMM 먼저, 그다음 배광부터 전과 같은 순서
  * [V9.31]
  * - [진행상태] ▶ 진행중(웹앱 V10.53): 🔒 원본 일정의 진행중 표시를 MasterArrival 시트 arrived 칸에 'RUN'으로 저장(샘플입고는 전과 같이 TRUE)
@@ -658,7 +661,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.32';
+const GAS_VERSION = 'V9.33';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -883,6 +886,7 @@ function routePostAction(action, body) {
     case 'updateHistoryReason': return handleUpdateHistoryReason(body); // V9.2
     case 'getFieldResults': return handleGetFieldResults(body); // V9.5
     case 'uploadImage': return handleUploadImage(body); // V9.6
+    case 'deleteImages': return handleDeleteImages(body); // V9.33
     case 'reassignScheduleHistory': return handleReassignScheduleHistory(body); // V1.34.0
     case 'updateProgressStatus': return handleUpdateProgressStatus(body);
     case 'pushToAppInput': return handlePushToAppInput(body);
@@ -2927,6 +2931,29 @@ function handleUploadImage(body) {
   return { status: 'success', url: uploadImageToDrive(body.base64, mt, String(body.name || 'schedule.jpg').slice(0, 80)) };
 }
 
+// V9.33: 🗑️ 웹앱에서 뺀 사진을 드라이브 휴지통으로(30일 안에는 드라이브에서 복원 가능)
+//   지우는 조건: 우리 이미지 폴더 안 + 웹앱이 만든 이름(schedule_/judge_/relman_) + 다른 일정 기록·메모에서 안 씀
+function handleDeleteImages(body) {
+  const ids = {};
+  ((body && body.urls) || []).slice(0, 50).forEach(function (u) { const m = String(u).match(/[?&]id=([\w-]{20,})/); if (m) ids[m[1]] = 1; });
+  const list = Object.keys(ids);
+  if (!list.length) return { status: 'success', deleted: 0, kept: 0 };
+  const used = JSON.stringify(schedulesSheet().getDataRange().getValues()) + JSON.stringify(memosSheet().getDataRange().getValues());
+  const folderId = getOrCreateMemoImageFolder().getId();
+  let deleted = 0, kept = 0; const errors = [];
+  list.forEach(function (id) {
+    if (used.indexOf(id) > -1) { kept++; return; }
+    try {
+      const f = DriveApp.getFileById(id);
+      let ours = false; const ps = f.getParents(); while (ps.hasNext()) if (ps.next().getId() === folderId) ours = true;
+      if (!ours || !/^(schedule|judge|relman)_\d+\.jpg$/.test(f.getName())) { kept++; return; }
+      if (!f.isTrashed()) f.setTrashed(true);
+      deleted++;
+    } catch (e) { errors.push(String(e)); }
+  });
+  return errors.length ? { status: 'fail', message: errors[0], deleted: deleted, kept: kept } : { status: 'success', deleted: deleted, kept: kept };
+}
+
 // [수동 실행용] 이 함수를 Apps Script 편집기에서 직접 한 번 실행하면 드라이브 접근 권한 승인창이 뜹니다.
 function testDrivePermission() {
   const folder = getOrCreateMemoImageFolder();
@@ -3437,17 +3464,7 @@ function exportAutoResult(o) { // V7.4: 진행결과 칸 자동 표시 값(드�
 }
 function isExportDelayed(o) { return !o.virtual && !isExportMaintenance(o) && !!EXPORT_DELAY_STATUSES[o.status]; }
 function isExportCancelled(o) { return !o.virtual && o.status === '계획취소'; } // V9.14
-function exportDelayPrefix(o) { return ((isExportDelayed(o) || isExportCancelled(o)) ? '[' + o.status + '] ' : '') + (o.judge ? '[' + o.judge + '] ' : '') + (o.seq ? o.seq + ' ' : ''); } // V9.15: [OK]/[NG] 판정
-function exportJudgeNote(o) { return o.judge ? '\n판정: ' + o.judge + (o.judgeReason ? ' — ' + o.judgeReason : '') : ''; } // V9.15
-function exportJudgeMarks(items) { // V9.15: 🏷️ 판정(연계 번호와 같은 키)
-  const jm = readJudgments();
-  items.forEach(function (o) {
-    if (o.virtual) return;
-    const key = o.src === 'master' ? 'master:' + buildProtectionKey(o.eqId, o.raw) : 'app:' + o.id;
-    const j = jm[key];
-    if (j) { o.judge = String(j.judgment); o.judgeReason = String(j.reason || ''); }
-  });
-} // V8.6: 연계 번호 · V9.14: [계획취소]
+function exportDelayPrefix(o) { return ((isExportDelayed(o) || isExportCancelled(o)) ? '[' + o.status + '] ' : '') + (o.seq ? o.seq + ' ' : ''); } // V9.33: 판정은 출력하지 않음
 function seqNoText(n) { // V8.6: 웹앱과 같은 원문자(①~㊿, 그 뒤는 (51))
   if (n >= 1 && n <= 20) return String.fromCharCode(0x2460 + n - 1);
   if (n >= 21 && n <= 35) return String.fromCharCode(0x3251 + n - 21);
@@ -3500,7 +3517,7 @@ function markExportDirtyFromRequest(action, body) {
   const SKIP = { login: 1, register: 1, requestPermission: 1, resolveRequest: 1, updateUserRole: 1, deleteUser: 1, changePassword: 1, resetPassword: 1,
     addHistory: 1, reassignScheduleHistory: 1, saveMemo: 1, deleteMemo: 1, saveMemoCategory: 1, deleteMemoCategory: 1,
     markReminderDone: 1, saveSequenceGroup: 1, deleteSequenceGroup: 1, setMasterReview: 1, setMasterHours: 1,
-    setMasterReschedule: 1, setMasterArrival: 1, exportNow: 1, retryMirror: 1, markNightShift: 1, markNightShiftBatch: 1 };
+    setMasterReschedule: 1, setMasterArrival: 1, uploadImage: 1, deleteImages: 1, exportNow: 1, retryMirror: 1, markNightShift: 1, markNightShiftBatch: 1 };
   if (SKIP[action]) return;
   try { const pe = body && body.schedule && String(body.schedule.eqId || ''); if (pe === 'view_pref_config' || pe === 'rel_pref_config' || pe === 'rel_manual') return; } catch (eP) {} // V9.25: 보기 설정 저장은 출력 갱신 불필요
   if (!props().getProperty(PROP_EXPORT_ID)) return;
@@ -3572,7 +3589,6 @@ function collectExportData() {
     items.push(o);
   });
   exportSeqMarks(items); // V8.6
-  exportJudgeMarks(items); // V9.15
   addHumidityStorageVirtuals(items, apps); // V6.0 · V9.4: 방치 챔버 변경 반영
   return { items: items, holidays: holidays, events: events, attendance: attendance, vehicleDev: readVehicleDevConfig(apps) }; // V9.16
 }
@@ -3811,7 +3827,7 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
       for (let d = new Date(Math.max(o.start, first)); d <= o.end && d <= last; d.setDate(d.getDate() + 1)) {
         const col = 3 + (d.getDate() - 1) * EXPORT_STRIDE;
         values[rowIdx][col] = text; bgs[rowIdx][col] = color; fcs[rowIdx][col] = font;
-        notes[rowIdx][col] = text + exportJudgeNote(o); // V6.8 · V9.15: 판정 사유
+        notes[rowIdx][col] = text; // V6.8
         if (seqPos >= 0) (seqRich[rowIdx] = seqRich[rowIdx] || {})[col] = [seqPos, seqPos + o.seq.length];
         bgs[rowIdx][col + 1] = color; fcs[rowIdx][col + 1] = font;
         bgs[rowIdx][col + 2] = color; fcs[rowIdx][col + 2] = font; // V9.17: 시험자 칸
