@@ -1,7 +1,11 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.33
+ * VERSION: V9.34
+ * - [출력] 웹앱의 미입고·보류(판정)·계획취소를 진행결과 칸에 표시 — 이 세 가지는 예전 현장 기록보다 웹앱 값을 우선
+ *   · 그 칸을 현장에서 다른 값으로 바꾸면 그 값을 표시(현장기록 'over' 칸에 '무엇을 덮어썼는지' 보관) → 📥 현장 결과로 웹앱에 반영
+ *   · 진행결과 목록에 보류·계획취소 추가 · 계획 제목 앞 [미입고]·[계획취소] 삭제([지연]은 그대로) · 보류·계획취소는 계획 글자에 취소선
+ * [V9.33]
  * - [출력] 판정 결과를 출력시트에 표시하지 않음(제목 앞 [OK]/[NG]와 메모의 판정·사유 삭제)
  * - [사진] deleteImages: 웹앱에서 뺀 사진을 드라이브 휴지통으로(웹앱 V10.58) — '시험스케줄_메모이미지' 폴더의 일정·판정·이력 사진이고, 다른 기록·메모에서 쓰지 않을 때만
  * [V9.32]
@@ -661,7 +665,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.33';
+const GAS_VERSION = 'V9.34';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -3384,19 +3388,22 @@ const TESTERS_DEFAULT = ['견현우', '김종진', '김종필', '김창희', '�
 function exportTesterList(eqId) { return /^(scan_|cmm_)/.test(String(eqId)) ? TESTERS_MEASURE : TESTERS_DEFAULT; }
 const TESTER_KEY = 'w|'; // _현장기록 키 머리(w|일정id|날짜)
 // V6.4: 현장 진행여부 — 값 / 배경 / 글자색 / 캘린더 표시
-const FIELD_STATUSES = ['샘플입고', '진행', '완료', '미입고', '지연'];
+const FIELD_STATUSES = ['샘플입고', '진행', '완료', '미입고', '지연', '보류', '계획취소']; // V9.34: 보류·계획취소
 const FIELD_STYLE = {
   '샘플입고': { bg: '#dbeafe', fg: '#1d4ed8', icon: '📥' },
   '진행':     { bg: '#fef9c3', fg: '#a16207', icon: '▶' },
   '완료':     { bg: '#dcfce7', fg: '#15803d', icon: '✅' },
   '미입고':   { bg: '#fee2e2', fg: '#b91c1c', icon: '⛔' },
-  '지연':     { bg: '#ffedd5', fg: '#c2410c', icon: '⏳' }
+  '지연':     { bg: '#ffedd5', fg: '#c2410c', icon: '⏳' },
+  '보류':     { bg: '#ede9fe', fg: '#6d28d9', icon: '⏸️' },
+  '계획취소': { bg: '#e2e8f0', fg: '#475569', icon: '❌' }
 };
 // V9.12: 2일 이상 시험은 시작·끝 칸만 체크(중간·주말 칸은 '▶' 자동 · 문제 있을 때만 '지연')
-const FIELD_START_STATUSES = ['샘플입고', '진행', '미입고', '지연']; // 시작일 = 투입 체크
-const FIELD_END_STATUSES = ['완료', '지연'];                      // 종료일 = 완료 체크
+const FIELD_START_STATUSES = ['샘플입고', '진행', '미입고', '지연', '보류', '계획취소']; // 시작일 = 투입 체크
+const FIELD_END_STATUSES = ['완료', '지연', '보류', '계획취소'];                      // 종료일 = 완료 체크
+const FIELD_FORCED = { '미입고': 1, '보류': 1, '계획취소': 1 }; // V9.34: 웹앱 값 우선
 const FIELD_MID_MARK = '▶';
-const FIELD_MID_STATUSES = [FIELD_MID_MARK, '지연'];               // 중간·주말 = 자동
+const FIELD_MID_STATUSES = [FIELD_MID_MARK, '지연', '보류', '계획취소'];               // 중간·주말 = 자동
 const FIELD_MID_BG = '#f1f5f9', FIELD_MID_FONT = '#94a3b8';
 function fieldStatusRules(ranges) {
   return FIELD_STATUSES.map(function (v) {
@@ -3458,13 +3465,25 @@ function exportHolidaySetAll(data, tz) {
 }
 function isExportNonWork(d, data, tz) { const w = d.getDay(); return w === 0 || w === 6 || !!exportHolidaySetAll(data, tz)[Utilities.formatDate(d, tz, 'yyyy-MM-dd')]; }
 function nextExportWorkday(d, data, tz) { const x = new Date(d); do { x.setDate(x.getDate() + 1); } while (isExportNonWork(x, data, tz)); return ymdToDate(Utilities.formatDate(x, tz, 'yyyy-MM-dd')); }
+function exportForcedResult(o) { // V9.34: 예전 현장 기록보다 우선해서 보여 줄 웹앱 상태
+  if (o.virtual || isExportMaintenance(o)) return '';
+  return isExportCancelled(o) ? '계획취소' : o.hold ? '보류' : o.status === '미입고' ? '미입고' : '';
+}
+function exportHoldMarks(items) { // V9.34: 판정 '보류'인 일정 표시(다른 판정은 출력하지 않음)
+  const jm = readJudgments();
+  items.forEach(function (o) {
+    if (o.virtual) return;
+    const j = jm[o.src === 'master' ? 'master:' + buildProtectionKey(o.eqId, o.raw) : 'app:' + o.id];
+    if (j && String(j.judgment) === '보류') o.hold = true;
+  });
+}
 function exportAutoResult(o) { // V7.4: 진행결과 칸 자동 표시 값(드롭다운 값으로 맞춤)
   if (!isExportDelayed(o)) return '';
   return o.status === '미입고' ? '미입고' : '지연';
 }
 function isExportDelayed(o) { return !o.virtual && !isExportMaintenance(o) && !!EXPORT_DELAY_STATUSES[o.status]; }
 function isExportCancelled(o) { return !o.virtual && o.status === '계획취소'; } // V9.14
-function exportDelayPrefix(o) { return ((isExportDelayed(o) || isExportCancelled(o)) ? '[' + o.status + '] ' : '') + (o.seq ? o.seq + ' ' : ''); } // V9.33: 판정은 출력하지 않음
+function exportDelayPrefix(o) { return (isExportDelayed(o) && o.status !== '미입고' ? '[' + o.status + '] ' : '') + (o.seq ? o.seq + ' ' : ''); } // V9.33: 판정은 출력하지 않음
 function seqNoText(n) { // V8.6: 웹앱과 같은 원문자(①~㊿, 그 뒤는 (51))
   if (n >= 1 && n <= 20) return String.fromCharCode(0x2460 + n - 1);
   if (n >= 21 && n <= 35) return String.fromCharCode(0x3251 + n - 21);
@@ -3589,6 +3608,7 @@ function collectExportData() {
     items.push(o);
   });
   exportSeqMarks(items); // V8.6
+  exportHoldMarks(items); // V9.34
   addHumidityStorageVirtuals(items, apps); // V6.0 · V9.4: 방치 챔버 변경 반영
   return { items: items, holidays: holidays, events: events, attendance: attendance, vehicleDev: readVehicleDevConfig(apps) }; // V9.16
 }
@@ -3781,6 +3801,7 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
   push(fa, fab);
 
   const groupBottoms = [];
+  const strikeCells = []; // V9.34: 취소선 칸(보류·계획취소)
   const startCells = []; // V8.1: 시험 시작 칸(A1 주소)
   const seqRanges = []; // V9.3: 연계시험 막대 범위
   const seqRich = {}; // V9.7: 행 → {열: [시작, 끝]} 순번 글자 위치
@@ -3816,7 +3837,8 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
       const multi = o.dur > 1 && !o.virtual && !isExportMaintenance(o); // V9.12: 2일 이상 시험
       const endKey = Utilities.formatDate(o.end, tz, 'yyyy-MM-dd');
       // V9.12(A안): 종료일이 주말·휴일 → 다음 근무일부터 체크 없어도 '완료'로 간주
-      if (multi && ctx && !isExportDelayed(o) && o.status !== '완료' && isExportNonWork(o.end, data, tz)) {
+      const forced = exportForcedResult(o), strike = forced === '보류' || forced === '계획취소'; // V9.34
+      if (multi && ctx && !forced && !isExportDelayed(o) && o.status !== '완료' && isExportNonWork(o.end, data, tz)) {
         const nw = nextExportWorkday(o.end, data, tz), today = ymdToDate(Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'));
         const anyDelay = Object.keys(ctx.records).some(function (k) { return k.indexOf(o.id + '|') === 0 && ctx.records[k].value === '지연'; });
         if (today >= nw && !anyDelay) {
@@ -3828,22 +3850,26 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
         const col = 3 + (d.getDate() - 1) * EXPORT_STRIDE;
         values[rowIdx][col] = text; bgs[rowIdx][col] = color; fcs[rowIdx][col] = font;
         notes[rowIdx][col] = text; // V6.8
+        if (strike) strikeCells.push(sheetA1(rowIdx + 1, col + 1));
         if (seqPos >= 0) (seqRich[rowIdx] = seqRich[rowIdx] || {})[col] = [seqPos, seqPos + o.seq.length];
         bgs[rowIdx][col + 1] = color; fcs[rowIdx][col + 1] = font;
         bgs[rowIdx][col + 2] = color; fcs[rowIdx][col + 2] = font; // V9.17: 시험자 칸
         if (!o.virtual && ctx) { // V6.4: 현장 기록 칸(💧 방치 표시는 제외)
           const dk = Utilities.formatDate(d, tz, 'yyyy-MM-dd');
-          const rec = ctx.records[o.id + '|' + dk];
-          let auto = exportAutoResult(o); // V7.4: 웹앱 미입고·지연 자동 표시(현장 기록 우선)
+          let rec = ctx.records[o.id + '|' + dk];
+          // V9.34: 미입고·보류·계획취소는 웹앱 값 우선 — 단, 그 표시를 보고 현장에서 바꾼 값(over가 같음)은 현장 값
+          if (rec && rec.over && rec.over !== forced) { rec.over = ''; ctx.changed = true; }
+          if (rec && forced && rec.over !== forced) rec = null; // 기록은 지우지 않고 화면에만 웹앱 값
+          let auto = forced || exportAutoResult(o); // V7.4: 웹앱 미입고·지연 자동 표시
           let kind = 'one';
           if (multi) { // V9.12: 시작 / 끝 / 중간(주말 포함)
             kind = dk === Utilities.formatDate(o.start, tz, 'yyyy-MM-dd') ? 'start' : dk === endKey ? 'end' : 'mid';
             if (kind === 'mid' && !auto) auto = FIELD_MID_MARK;
             if (kind === 'mid' && (!rec || rec.value === FIELD_MID_MARK)) { bgs[rowIdx][col + 1] = FIELD_MID_BG; fcs[rowIdx][col + 1] = FIELD_MID_FONT; }
           }
-          if (rec && kind !== 'one') { // 예전에 적어 둔 값이 새 목록에 없으면 그 칸은 전체 목록 유지(기록 보존)
+          if ((rec || auto) && kind !== 'one') { // 예전에 적어 둔 값이 새 목록에 없으면 그 칸은 전체 목록 유지(기록 보존)
             const lst = kind === 'start' ? FIELD_START_STATUSES : kind === 'end' ? FIELD_END_STATUSES : FIELD_MID_STATUSES;
-            if (lst.indexOf(rec.value) < 0) kind = 'one';
+            if (lst.indexOf(rec ? rec.value : auto) < 0) kind = 'one';
           }
           (dvKind[rowIdx] = dvKind[rowIdx] || {})[col + 1] = kind;
           values[rowIdx][col + 1] = rec ? rec.value : auto;
@@ -3901,6 +3927,8 @@ function renderMonthTab(ess, key, data, ctx) { // V6.4: ctx = 현장기록 보�
       sh.getRange(Number(ri) + 1, 4, 1, W - 3).setRichTextValues([rich]);
     });
   } catch (eRich) { Logger.log('연계 순번 굵게 실패: ' + eRich); }
+  // V9.34: 보류·계획취소 계획 글자에 취소선(순번 굵게 뒤에 — 앞에서 하면 서식 글자가 덮어씀)
+  for (let i = 0; i < strikeCells.length; i += 200) sh.getRangeList(strikeCells.slice(i, i + 200)).setFontLine('line-through');
   // V7.3: 장비 줄(8행~)만 높이 고정 · 이벤트·근태(6~7행)는 줄바꿈 허용 + 자동 높이
   if (R >= 8) sh.setRowHeightsForced(8, R - 7, EXPORT_ROW_HEIGHT);
   sh.getRange(6, 4, 2, W - 3).setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP);
@@ -4003,11 +4031,11 @@ function hiddenTab(ess, name, header) {
   return sh;
 }
 function loadFieldCtx(ess) {
-  const rs = hiddenTab(ess, FIELD_REC_TAB, ['key', 'id', 'date', 'eq', 'title', 'value', 'updatedAt']);
+  const rs = hiddenTab(ess, FIELD_REC_TAB, ['key', 'id', 'date', 'eq', 'title', 'value', 'updatedAt', 'over']);
   const ms = hiddenTab(ess, FIELD_MAP_TAB, ['tab', 'row', 'col', 'id', 'date', 'eq', 'title', 'auto']);
   const records = {};
-  if (rs.getLastRow() >= 2) rs.getRange(2, 1, rs.getLastRow() - 1, 7).getValues().forEach(function (r) {
-    if (r[0]) records[String(r[0])] = { id: String(r[1]), date: String(r[2]), eq: String(r[3]), title: String(r[4]), value: String(r[5]), updatedAt: String(r[6]) };
+  if (rs.getLastRow() >= 2) rs.getRange(2, 1, rs.getLastRow() - 1, 8).getValues().forEach(function (r) {
+    if (r[0]) records[String(r[0])] = { id: String(r[1]), date: String(r[2]), eq: String(r[3]), title: String(r[4]), value: String(r[5]), updatedAt: String(r[6]), over: String(r[7] || '') };
   });
   const mapByTab = {};
   if (ms.getLastRow() >= 2) ms.getRange(2, 1, ms.getLastRow() - 1, Math.max(7, Math.min(8, ms.getLastColumn()))).getValues().forEach(function (r) {
@@ -4040,9 +4068,12 @@ function harvestFieldTab(ess, tabName, ctx) {
       else if (old) { delete ctx.records[key]; ctx.changed = true; }
       return;
     }
-    if (auto && !old && (v === auto || v === '')) return; // V7.4: 웹앱 자동 표시 값 그대로(또는 지움) → 현장 기록 아님
+    if (auto && (v === auto || v === '')) return; // V7.4: 웹앱 자동 표시 값 그대로(또는 지움) → 현장 기록 아님 (V9.34: 가려 둔 예전 기록도 그대로 둠)
+    if (auto && FIELD_FORCED[auto]) { // V9.34: 미입고·보류·계획취소 표시를 현장에서 다른 값으로 바꿈
+      ctx.records[key] = { id: String(m[3]), date: String(m[4]), eq: String(m[5]), title: String(m[6]), value: v, updatedAt: now, over: auto }; ctx.changed = true; return;
+    }
     if (v) {
-      if (!old || old.value !== v) { ctx.records[key] = { id: String(m[3]), date: String(m[4]), eq: String(m[5]), title: String(m[6]), value: v, updatedAt: now }; ctx.changed = true; }
+      if (!old || old.value !== v) { ctx.records[key] = { id: String(m[3]), date: String(m[4]), eq: String(m[5]), title: String(m[6]), value: v, updatedAt: now, over: old && old.over || '' }; ctx.changed = true; }
     } else if (old) { delete ctx.records[key]; ctx.changed = true; } // 현장에서 지움
   });
   const ym = tabName.match(/^(\d{4})년 (\d{1,2})월$/);
@@ -4090,8 +4121,8 @@ function harvestFieldTab(ess, tabName, ctx) {
 function isHmSoakTitle(t) { return /^💧½? 방치/.test(String(t || '').trim()); }
 function saveFieldCtx(ess, ctx) {
   const rs = ess.getSheetByName(FIELD_REC_TAB), ms = ess.getSheetByName(FIELD_MAP_TAB);
-  const recRows = Object.keys(ctx.records).sort().map(function (k) { const r = ctx.records[k]; return [k, r.id, r.date, r.eq, r.title, r.value, r.updatedAt]; });
-  writeTable(rs, ['key', 'id', 'date', 'eq', 'title', 'value', 'updatedAt'], recRows);
+  const recRows = Object.keys(ctx.records).sort().map(function (k) { const r = ctx.records[k]; return [k, r.id, r.date, r.eq, r.title, r.value, r.updatedAt, r.over || '']; });
+  writeTable(rs, ['key', 'id', 'date', 'eq', 'title', 'value', 'updatedAt', 'over'], recRows);
   // 위치표: 이번에 다시 그린 탭은 새 위치로 교체, 나머지 탭은 그대로
   const mapRows = [];
   Object.keys(ctx.mapByTab).forEach(function (t) { if (!ctx.renderedTabs[t]) ctx.mapByTab[t].forEach(function (r) { mapRows.push(r); }); });
@@ -4181,7 +4212,7 @@ function handleGetFieldResults(body) {
     if (k.indexOf('att|') === 0 || k.indexOf(TESTER_KEY) === 0) return; // V9.17: 시험자 기록은 tester로 따로
     const r = ctx.records[k];
     const w = ctx.records[TESTER_KEY + k];
-    items.push({ key: k, id: r.id, date: r.date, eq: r.eq, title: r.title, value: r.value, updatedAt: r.updatedAt, tester: w ? w.value : '' });
+    items.push({ key: k, id: r.id, date: r.date, eq: r.eq, title: r.title, value: r.value, updatedAt: r.updatedAt, over: r.over || '', tester: w ? w.value : '' }); // V9.34: over
   });
   return { status: 'success', items: items, at: now.toISOString() };
 }
