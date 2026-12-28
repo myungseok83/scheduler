@@ -1,7 +1,11 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.30
+ * VERSION: V9.32
+ * - [출력] 월별 계획표 장비 순서 변경(웹앱 V10.54와 같음): 근태 아래 스캐너 · CMM 먼저, 그다음 배광부터 전과 같은 순서
+ * [V9.31]
+ * - [진행상태] ▶ 진행중(웹앱 V10.53): 🔒 원본 일정의 진행중 표시를 MasterArrival 시트 arrived 칸에 'RUN'으로 저장(샘플입고는 전과 같이 TRUE)
+ * [V9.30]
  * - [안전] 처음 등록하는 기록(_new)인데 그 사이 다른 사람이 이미 등록했으면 덮어쓰지 않고 알림(웹앱 V10.50: NG 후속·항목별 판정 등)
  * [V9.29]
  * - [보안] 서버가 요청마다 로그인과 권한을 확인(웹앱 V10.47)
@@ -654,7 +658,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.30';
+const GAS_VERSION = 'V9.32';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -1065,10 +1069,10 @@ function handleSetMasterArrival(body) {
     if (rowIndex > -1) sh.deleteRow(rowIndex);
     return { status: 'success' };
   }
-  const row = [key, 'TRUE', body.updatedBy || '', new Date().toISOString()];
+  const row = [key, body.running ? 'RUN' : 'TRUE', body.updatedBy || '', new Date().toISOString()]; // V9.31: RUN = ▶ 진행중
   if (rowIndex > -1) sh.getRange(rowIndex, 1, 1, row.length).setValues([row]);
   else sh.appendRow(row);
-  return { status: 'success' };
+  return { status: 'success', running: !!body.running };
 }
 function shiftSheet() {
   return getOrCreateSheet(SHEET_SHIFT, ['key', 'shift', 'updatedBy', 'updatedAt']);
@@ -1266,6 +1270,7 @@ function readAll() {
     s.resultReviewText = rv ? String(rv.reviewText || '') : '';
     const av = arrivals[key];
     s.arrived = !!(av && String(av.arrived).toUpperCase() === 'TRUE');
+    s.running = !!(av && String(av.arrived).toUpperCase() === 'RUN'); // V9.31
   });
   const schedules = masterSchedules.concat(manualSchedules); // 자동연동 + 앱에서 직접 등록한 일정
   // V1.33.0: 🔗 연계 시험 그룹 소속 표시 — 각 일정의 memberKey를 계산해 그룹 멤버 목록과 매칭
@@ -3330,12 +3335,13 @@ function mirrorItemLabel(action, bodyText) {
 // ---------------- 출력 시트 ----------------
 // 웹앱 equipments 목록과 같은 순서/이름(웹앱 장비를 추가·변경하면 여기도 함께 맞춰주세요)
 const EXPORT_EQUIPMENTS = [
+  ['scan_1', '스캐너', '1호'], ['cmm_1', 'CMM', '1호'],
   ['bg_1', '배광', '1호'], ['bg_2', '배광', '2호'], ['ov_1', '오븐', '1호'], ['ov_2', '오븐', '2호'],
   ['rm2_1', '2룸', '1호'], ['rm2_2', '2룸', '2호'], ['hm_1', '습기', '1호'], ['hm_2', '습기', '2호'], ['hm_3', '습기', '3호'],
   ['env_1', '환경챔버', '1호'], ['env_3', '환경챔버', '3호'], ['env_4', '환경챔버', '4호'], ['env_5', '환경챔버', '5호'],
   ['env_6', '환경챔버', '6호'], ['env_7', '환경챔버', '7호'], ['env_8', '환경챔버', '8호'],
-  ['vib_1', '진동', '1호'], ['acc_1', '장기내열', '1호'], ['acc_2', '장기내열', '2호'], ['scan_1', '스캐너', '1호'],
-  ['cmm_1', 'CMM', '1호'], ['shk_1', '충격', '1호'], ['etc_1', '기타', '1호'], ['etc_2', '기타', '2호']
+  ['vib_1', '진동', '1호'], ['acc_1', '장기내열', '1호'], ['acc_2', '장기내열', '2호'],
+  ['shk_1', '충격', '1호'], ['etc_1', '기타', '1호'], ['etc_2', '기타', '2호']
 ];
 const EXPORT_MIN_LANES = 5; // V6.9: 호기별 최소 순번(줄) 수
 const EXPORT_CONTENT_WIDTH = 260; // V5.7: 계획내용 칸 너비(px) — 바꾸려면 이 숫자만
