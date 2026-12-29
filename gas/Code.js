@@ -1,7 +1,9 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.35
+ * VERSION: V9.36
+ * - [출력] 예전 시험계획표(2026년 1~7월)에서 옮긴 계획은 출력시트에 넣지 않음(시작일이 2026-08-10 전인 원본 일정)
+ * [V9.35]
  * - [출력] 판정 '보류' 일정의 막대 음영·글자색을 미입고·계획취소와 같은 회색으로(취소선·진행결과 '보류' 표시는 그대로)
  * [V9.34]
  * - [출력] 웹앱의 미입고·보류(판정)·계획취소를 진행결과 칸에 표시 — 이 세 가지는 예전 현장 기록보다 웹앱 값을 우선
@@ -667,7 +669,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.35';
+const GAS_VERSION = 'V9.36';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -3569,6 +3571,7 @@ function addExportDirty(keys) {
 }
 
 // 출력용 일정 모음: 🔒 원본 + 앱 등록(삭제·설정 레코드 제외, 원본과 똑같은 쌍둥이 앱 일정은 하나만)
+const OLD_PLAN_BEFORE = '2026-08-10'; // V9.36: 웹앱 이관 전 — 이보다 먼저 시작한 원본 일정은 예전 시험계획표에서 옮긴 것(출력 안 함)
 function collectExportData() {
   const tz = Session.getScriptTimeZone();
   let masters;
@@ -3577,6 +3580,7 @@ function collectExportData() {
     try { masters = readMasterSchedules(true); } catch (e) { masters = null; }
     if (!masters || !masters.length) masters = readMasterSchedulesSafe();
   }
+  masters = masters.filter(function (m) { return String(m.startDate) >= OLD_PLAN_BEFORE; }); // V9.36
   const shifts = readMasterShifts(), prots = readMasterProtections();
   masters.forEach(function (m) {
     const k = buildProtectionKey(m.eqId, m.rawContent);
