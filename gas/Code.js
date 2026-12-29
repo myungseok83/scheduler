@@ -1,7 +1,9 @@
 /**
  * ===============================================================
  * 시험 스케줄 관리 시스템 - Google Apps Script 백엔드
- * VERSION: V9.34
+ * VERSION: V9.35
+ * - [출력] 판정 '보류' 일정의 막대 음영·글자색을 미입고·계획취소와 같은 회색으로(취소선·진행결과 '보류' 표시는 그대로)
+ * [V9.34]
  * - [출력] 웹앱의 미입고·보류(판정)·계획취소를 진행결과 칸에 표시 — 이 세 가지는 예전 현장 기록보다 웹앱 값을 우선
  *   · 그 칸을 현장에서 다른 값으로 바꾸면 그 값을 표시(현장기록 'over' 칸에 '무엇을 덮어썼는지' 보관) → 📥 현장 결과로 웹앱에 반영
  *   · 진행결과 목록에 보류·계획취소 추가 · 계획 제목 앞 [미입고]·[계획취소] 삭제([지연]은 그대로) · 보류·계획취소는 계획 글자에 취소선
@@ -665,7 +667,7 @@
  * ===============================================================
  */
 
-const GAS_VERSION = 'V9.34';
+const GAS_VERSION = 'V9.35';
 
 const SHEET_USERS = 'Users';
 const SHEET_SCHEDULES = 'Schedules';
@@ -3442,7 +3444,7 @@ function assignTestColor(o, prev) {
   return { colorIdx: idx, end: o.end };
 }
 function exportItemStyle(o) { // [배경, 글씨]
-  if (isExportDelayed(o) || isExportCancelled(o)) return [EXPORT_DELAY_COLOR, EXPORT_DELAY_FONT]; // V9.14: 계획취소도 회색
+  if (isExportDelayed(o) || isExportCancelled(o) || exportForcedResult(o)) return [EXPORT_DELAY_COLOR, EXPORT_DELAY_FONT]; // V9.14: 계획취소도 회색 · V9.35: 보류도 회색
   if (o.virtual) return [EXPORT_HM_SOAK_COLOR, EXPORT_HM_SOAK_FONT];
   for (const p in EXPORT_MAINT_COLOR) if (String(o.id).indexOf(p) === 0) return [EXPORT_MAINT_COLOR[p], '#ffffff'];
   return [o._tcolor || EXPORT_TEST_PALETTE[testColorIndex(o)], EXPORT_TEST_FONT];
